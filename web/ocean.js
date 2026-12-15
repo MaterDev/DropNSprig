@@ -18,20 +18,32 @@ const MODEL = (window.MODELS || {})[q.get('model') || (window.WALLPAPER && windo
 const CFG = {
   // world
   plaza: 6.5,            // plaza half-size, metres
-  plazaTop: 0.55,        // plaza surface height above still water
+  plazaTop: 0.55, 
+  // Background: candy canes standing in the sea at layered distances (x, z, height, yaw), and a
+  // far island with snowy pines (x, z, radius, height, trees).
+  candyCanes: [[-30, -48, 3.2, 0.5], [26, -62, 4.6, 2.6], [-6, -90, 6.5, 1.2], [52, -105, 8, 3.4], [-58, -125, 9.5, 0.2],
+               [14, -150, 12, 2.0], [84, -170, 11, 0.9], [-28, -195, 15, 2.9], [60, -225, 17, 1.6], [-100, -235, 14, 0.7]],
+  island: [-20, -330, 75, 11, 40],
+  snowFlakes: 6000,      // falling snow (Christmas)
+  icebergs: [[-38, -60, 4, 0.3], [34, -80, 6, 1.4], [40, -32, 2.5, 2.2], [-75, -140, 9, 0.9], [100, -190, 12, 2.8], [-20, -26, 1.6, 1.9]],   // x, z, size, yaw
+  glass: true,           // rain running down the glass in front (subtle)
+  renderScale: null,     // 3D resolution relative to the screen; null = automatic (0.6 on Retina)
+  targetFps: 60,         // the screen with the droplet
+  idleFps: 30,           // screens without it
+  targetFpsDoc: 0,        // draw every Nth refresh so the rate is a whole divisor of the screen's (120Hz -> 60)       // plaza surface height above still water
   tile: 0.55,            // checker size, metres
   sun: norm([-0.22, 0.30, -1.0]),
   g: 9.81,
   waves: 48,             // Gerstner waves: 0..31 displace the mesh, 32..47 add per-pixel detail
   windDir: -1.35,        // radians; waves travel toward the camera-left
-  steep: 0.021,          // slope k*A of each wave (sum ~1 keeps crests sharp but unbroken)
+  steep: 0.017,          // slope k*A of each wave (sum ~1 keeps crests sharp but unbroken)
   // camera
   camTarget: [2.6, 1.4, -2.5], camRadius: 15.5, camHeight: 4.6, fovY: 44,
   // droplet
   blobSize: 1.55, hopTime: 0.46, maxHop: 1.7,
   // glass
-  glassBeadsPerMpx: 1.5, glassMaxBeads: 1100, glassPourEvery: [5, 8], glassPourDrops: [3, 40],
-  glassRunR: 8, glassLens: 2.8, glassAberration: 0.07,
+  glassBeadsPerMpx: 0.5, glassMaxBeads: 400, glassPourEvery: [9, 16], glassPourDrops: [2, 12],
+  glassRunR: 6.5, glassLens: 1.7, glassAberration: 0.07,
   lensAberration: 0.0005,   // the camera's own slight colour fringe toward the edges
 };
 function norm(v) { const l = Math.hypot(...v); return v.map((x) => x / l); }
@@ -43,10 +55,10 @@ const WAVES = [];
   const r = mulberry32(20261215);
   for (let i = 0; i < CFG.waves; i++) {
     const t = i / (CFG.waves - 1);
-    const L = 70 * Math.pow(0.6 / 70, t) * (0.85 + 0.3 * r());   // wavelength, 70 m down to 0.6 m
+    const L = 12 * Math.pow(0.5 / 12, t) * (0.85 + 0.3 * r());   // wavelength, 70 m down to 0.6 m
     const k = 2 * Math.PI / L, w = Math.sqrt(CFG.g * k);           // deep-water dispersion
     const a = CFG.windDir + (r() - 0.5) * 2 * (0.3 + 0.9 * t);   // short waves spread wider
-    const A = CFG.steep / k * (i < 4 ? 1.3 : 1);                   // equal slope per wave
+    const A = CFG.steep / k;                   // equal slope per wave
     const Q = 0.55 / (k * A * 32);                                  // Gerstner choppiness
     WAVES.push({ dx: Math.cos(a), dz: Math.sin(a), k, w, A, Q, ph: r() * Math.PI * 2 });
   }
@@ -75,6 +87,7 @@ struct Scene {
   colorB   : vec4f,
   rip0     : vec4f,   // splash ripple: x, z, age, amplitude
   rip1     : vec4f,
+  faceC    : vec4f,   // gaze u, gaze v, mouth open, unused
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -85,21 +98,24 @@ fn vnoise(p : vec2f) -> f32 {
   let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash2(i), hash2(i + vec2f(1, 0)), u.x), mix(hash2(i + vec2f(0, 1)), hash2(i + vec2f(1, 1)), u.x), u.y);
 }
-fn fbm(p0 : vec2f) -> f32 {
+fn fbm(p0 : vec2f) -> f32 { return fbmN(p0, 5); }
+fn fbm3(p0 : vec2f) -> f32 { return fbmN(p0, 3); }
+fn fbmN(p0 : vec2f, oct : i32) -> f32 {
   var p = p0; var a = 0.5; var s = 0.0;
-  for (var i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + vec2f(17.1, 9.2); a *= 0.5; }
+  for (var i = 0; i < oct; i++) { s += a * vnoise(p); p = p * 2.03 + vec2f(17.1, 9.2); a *= 0.5; }
   return s;
 }
 
 const HORIZON = vec3f(0.86, 0.92, 0.97);
-fn sky(d0 : vec3f) -> vec3f {
+fn sky(d0 : vec3f) -> vec3f { return skyQ(d0, true); }
+fn skyQ(d0 : vec3f, clouds : bool) -> vec3f {
   let d = normalize(d0);
   let y = max(d.y, 0.0);
   var c = mix(HORIZON, vec3f(0.36, 0.61, 0.9), pow(y, 0.5));
   let sd = max(dot(d, S.sun.xyz), 0.0);
   c += vec3f(1.0, 0.94, 0.82) * (pow(sd, 8.0) * 0.16 + pow(sd, 90.0) * 0.35);
   c += vec3f(1.6, 1.5, 1.3) * smoothstep(0.99955, 0.9998, sd);
-  if (d.y > 0.004) {
+  if (clouds && d.y > 0.004) {
     let p = d.xz / (d.y + 0.08) * 0.55 + vec2f(S.cam.w * 0.006, S.cam.w * 0.002);
     let cl = smoothstep(0.5, 0.82, fbm(p * 1.1));
     let lit = 0.9 + 0.1 * sd;
@@ -126,7 +142,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) ndc : vec2f };
 }
 `;
 
-const OCEAN_N = 300;
+const OCEAN_N = 220;
 const WGSL_OCEAN = WGSL_SCENE + /* wgsl */`
 struct VO {
   @builtin(position) pos : vec4f,
@@ -145,6 +161,9 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   let gx = vi % ${OCEAN_N + 1}u; let gy = vi / ${OCEAN_N + 1}u;
   let uv = vec2f(f32(gx), f32(gy)) / ${OCEAN_N}.0 * 2.0 - 1.0;
   let xz = sign(uv) * pow(abs(uv), vec2f(2.7)) * 900.0;   // dense near the plaza, sparse far away
+  // Vertex spacing here (from the mapping's derivative): a wave is only drawn where the mesh has
+  // enough vertices per wavelength to show it smoothly; otherwise it would render faceted.
+  let sp = 2.7 * 900.0 * pow(max(abs(uv.x), abs(uv.y)), 1.7) * (2.0 / ${OCEAN_N}.0) + 0.02;
   let t = S.cam.w;
   let dist = length(xz - S.cam.xz);
   var p = vec3f(xz.x, 0.0, xz.y);
@@ -152,7 +171,7 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   for (var i = 0; i < 32; i++) {
     let a = WV.a[i]; let b = WV.b[i];
     let k = a.z; let A = b.x; let Q = b.y;
-    let att = clamp(1.6 - dist * k * 0.0035, 0.0, 1.0);   // fade waves too fine for their distance
+    let att = clamp(2.0 - k * sp * 1.6, 0.0, 1.0) * clamp(1.6 - dist * k * 0.0035, 0.0, 1.0);
     let th = k * dot(a.xy, xz) - a.w * t + b.z;
     let c = cos(th); let s = sin(th);
     let QA = Q * A * att; let WA = k * A * att;
@@ -175,7 +194,7 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   let dist = length(S.cam.xyz - i.wp);
   // Fine ripples per pixel (the shortest waves), faded with distance.
   var n = i.n;
-  for (var k = 32; k < ${CFG.waves}; k++) {
+  for (var k = 32; k < 40; k++) {
     let a = WV.a[k]; let b = WV.b[k];
     let att = clamp(1.4 - dist * a.z * 0.006, 0.0, 1.0);
     let th = a.z * dot(a.xy, i.wp.xz) - a.w * t + b.z;
@@ -188,7 +207,7 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   let cosV = max(dot(n, V), 0.0);
   let F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
   var R = reflect(-V, n); R.y = abs(R.y);
-  let refl = sky(R);
+  let refl = skyQ(R, false);
   // Water body: deep blue-green, lit through thin crests (subsurface scattering) toward the sun.
   let deep = vec3f(0.1, 0.36, 0.52);
   let scatterCol = vec3f(0.25, 0.72, 0.78);
@@ -200,10 +219,14 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   let Hh = normalize(L + V);
   col += vec3f(1.0, 0.95, 0.85) * (pow(max(dot(n, Hh), 0.0), 900.0) * 2.5 + pow(max(dot(n, Hh), 0.0), 60.0) * 0.06);
   // Foam where the waves fold (the Gerstner Jacobian shrinks) and along the plaza's edges.
-  let fn0 = fbm(i.wp.xz * 1.3 + vec2f(t * 0.15, -t * 0.1));
-  var foam = clamp((0.78 - i.jac) * 3.0, 0.0, 1.0) * smoothstep(0.35, 0.7, fn0);
   let e = max(abs(i.wp.x), abs(i.wp.z)) - S.sun.w;
-  foam = max(foam, exp(-max(e, 0.0) * 2.6) * smoothstep(0.3, 0.75, fbm(i.wp.xz * 2.5 + t * 0.4)) * 0.9);
+  let fold = clamp((0.78 - i.jac) * 3.0, 0.0, 1.0);
+  let shore = exp(-max(e, 0.0) * 2.6);
+  var foam = 0.0;
+  if (fold + shore > 0.02) {   // only spend noise where there can be foam
+    let fn0 = fbm3(i.wp.xz * 1.3 + vec2f(t * 0.15, -t * 0.1));
+    foam = max(fold * smoothstep(0.35, 0.7, fn0), shore * smoothstep(0.3, 0.75, fbm3(i.wp.xz * 2.5 + t * 0.4)) * 0.9);
+  }
   col = mix(col, vec3f(0.96, 0.98, 1.0), foam * 0.85);
   return vec4f(fogged(col, i.wp), 1.0);
 }
@@ -232,6 +255,9 @@ fn checker(p : vec2f, dx : vec2f, dy : vec2f) -> f32 {
   let e = S.sun.w - max(abs(i.wp.x), abs(i.wp.z));
   base *= 0.92 + 0.08 * smoothstep(0.0, 1.2, e);
   base += vec3f(0.05) * (1.0 - smoothstep(0.0, 0.06, e));
+  // A dusting of settled snow, thicker toward the edges and in drifts.
+  let drift = smoothstep(0.42, 0.75, fbm3(i.wp.xz * 0.5)) * 0.6 + (1.0 - smoothstep(0.0, 1.6, e)) * 0.45;
+  base = mix(base, vec3f(0.97, 0.98, 1.0), clamp(drift, 0.0, 0.8));
   // Droplet's soft shadow: wider and lighter the higher it is.
   let bd = i.wp.xz - S.blob.xz;
   let sr = 0.32 * S.faceB.w * 1.6 + S.blob.w * 0.25;
@@ -261,42 +287,63 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
 }
 const INK = vec3f(0.1, 0.13, 0.19);
 const MOUTH = vec3f(0.38, 0.13, 0.22);
+// Expressions: 0 normal, 1 happy ^^, 2 asleep, 3 surprised, 4 wink, 5 smirk, 6 blep (tongue out), 7 pout "o"
+fn eyeOpen(e : vec2f, sc : f32, blink : f32, side : f32, gaze : vec2f) -> vec4f {
+  let d = length(vec2f(e.x / sc, e.y / (sc * max(blink, 0.07))));
+  if (d >= 1.0) { return vec4f(0.0); }
+  var col = INK;
+  if (blink > 0.6) {
+    let g = e - gaze * 0.35;   // the sparkles move with the gaze, so the eyes seem to look around
+    if (length((g - vec2f(-0.3, 0.38) * sc) / (vec2f(0.38, 0.3) * sc)) < 1.0) { col = vec3f(1.0); }
+    if (length((g - vec2f(0.32, -0.42) * sc) / (vec2f(0.16, 0.13) * sc)) < 1.0) { col = vec3f(1.0); }
+  }
+  return vec4f(col, 1.0);
+}
+fn eyeArc(e : vec2f) -> f32 { let d = length(e * vec2f(1.0, 1.25)); return select(0.0, 1.0, abs(d - 0.72) < 0.2 && e.y > -0.15); }
 fn face(lp : vec3f) -> vec4f {
   let u = atan2(lp.x, lp.z);
   let v = lp.y;
   let blink = S.face.x; let expr = S.face.y; let ev = S.face.z; let mv = S.face.w; let eu = S.faceB.x;
+  let gaze = S.faceC.xy; let open = S.faceC.z;
   var col = vec3f(0.0); var a = 0.0;
   for (var side = -1.0; side < 1.5; side += 2.0) {
-    let e = vec2f((u - side * eu) / 0.15, (v - ev) / 0.095);
-    if (expr < 0.5 || expr > 2.5) {          // open eyes (bigger when surprised)
-      let sc = select(1.0, 1.25, expr > 2.5);
-      let d = length(vec2f(e.x / sc, e.y / (sc * max(blink, 0.07))));
-      if (d < 1.0) {
-        col = INK; a = 1.0;
-        if (blink > 0.6) {
-          if (length((e - vec2f(-0.3 * side, 0.38) * sc) / (vec2f(0.38, 0.3) * sc)) < 1.0) { col = vec3f(1.0); }
-          if (length((e - vec2f(0.32 * side, -0.42) * sc) / (vec2f(0.16, 0.13) * sc)) < 1.0) { col = vec3f(1.0); }
-        }
-      }
-    } else if (expr < 1.5) {                 // happy: ^ ^
-      let d = length(e * vec2f(1.0, 1.25));
-      if (abs(d - 0.72) < 0.2 && e.y > -0.15) { col = INK; a = 1.0; }
-    } else {                                 // asleep: closed arcs
-      let yy = e.y - 0.3 * (1.0 - e.x * e.x) + 0.3;
-      if (abs(yy) < 0.15 && abs(e.x) < 1.0) { col = INK; a = 1.0; }
+    // The eyes shift a little toward where it is looking.
+    let e = vec2f((u - side * eu - gaze.x * 0.05) / 0.15, (v - ev - gaze.y * 0.03) / 0.095);
+    var eyeA = 0.0;
+    if (expr > 0.5 && expr < 1.5) { eyeA = eyeArc(e); }
+    else if (expr > 1.5 && expr < 2.5) { let yy = e.y - 0.3 * (1.0 - e.x * e.x) + 0.3; eyeA = select(0.0, 1.0, abs(yy) < 0.15 && abs(e.x) < 1.0); }
+    else if (expr > 3.5 && expr < 4.5 && side > 0.0) { eyeA = eyeArc(e); }                       // wink: right eye closed
+    else if (expr > 4.5 && expr < 5.5) {                                                          // smirk: half-lidded
+      let o = eyeOpen(e, 1.0, min(blink, 0.55), side, gaze); eyeA = o.a;
+      if (e.y > 0.25 && abs(e.x) < 1.05 && abs(e.y - 0.35 - 0.1 * e.x * side) < 0.12) { eyeA = 1.0; }
     }
+    else {
+      let o = eyeOpen(e, select(1.0, 1.25, expr > 2.5 && expr < 3.5), blink, side, gaze);
+      if (o.a > 0.0) { col = o.rgb; a = 1.0; }
+    }
+    if (eyeA > 0.5) { col = INK; a = 1.0; }
     let ck = length(vec2f((u - side * (eu + 0.33)) / 0.16, (v - (ev - 0.1)) / 0.045));
     if (ck < 1.0 && a < 0.5) { col = vec3f(1.0, 0.52, 0.66); a = 0.5 * (1.0 - ck * ck); }
   }
-  if (expr > 2.5) {
-    if (length(vec2f(u / 0.075, (v - mv + 0.02) / 0.055)) < 1.0) { col = MOUTH; a = 1.0; }
-  } else if (expr > 1.5) {
+  // Mouths
+  if ((expr > 2.5 && expr < 3.5) || (expr > 6.5)) {               // surprised / pout: a small "o"
+    let r = select(vec2f(0.075, 0.055), vec2f(0.045, 0.04), expr > 6.5);
+    if (length(vec2f((u - select(0.0, 0.05, expr > 6.5)) / r.x, (v - mv + 0.02) / r.y)) < 1.0) { col = MOUTH; a = 1.0; }
+  } else if (expr > 1.5 && expr < 2.5) {
     if (length(vec2f(u / 0.05, (v - mv) / 0.018)) < 1.0) { col = MOUTH; a = 1.0; }
+  } else if (expr > 4.5 && expr < 5.5) {                           // smirk: a lopsided line
+    let yy = v - mv + 0.02 - 0.12 * u;
+    if (abs(u) < 0.13 && abs(yy + 0.04 * (1.0 - (u / 0.13) * (u / 0.13))) < 0.012) { col = MOUTH; a = 1.0; }
   } else {
     let mu = u / 0.17;
+    let depth = 0.08 * (0.35 + 0.65 * open);
     if (abs(mu) < 1.0) {
-      let topv = mv + 0.008; let bot = mv - 0.08 * (1.0 - mu * mu);
-      if (v < topv && v > bot) { col = MOUTH; a = 1.0; if (v < bot + 0.032 * (1.0 - mu * mu)) { col = vec3f(1.0, 0.55, 0.66); } }
+      let topv = mv + 0.008; let bot = mv - depth * (1.0 - mu * mu);
+      if (v < topv && v > bot) { col = MOUTH; a = 1.0; if (v < bot + 0.4 * depth * (1.0 - mu * mu)) { col = vec3f(1.0, 0.55, 0.66); } }
+    }
+    if (expr > 5.5 && expr < 6.5) {                                // blep: tongue out below the smile
+      let tq = vec2f((u - 0.04) / 0.05, (v - (mv - depth * 0.8)) / 0.05);
+      if (length(tq) < 1.0 && tq.y < 0.3) { col = vec3f(1.0, 0.5, 0.62); a = 1.0; }
     }
   }
   return vec4f(col, a * step(0.0, lp.z));
@@ -312,7 +359,7 @@ fn face(lp : vec3f) -> vec4f {
   let through = pow(clamp(dot(V, -L), 0.0, 1.0), 4.0) * 0.35 + pow(1.0 - max(dot(n, V), 0.0), 2.0) * 0.18;
   col += vec3f(0.55, 0.85, 1.0) * through;
   let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
-  col = mix(col, sky(reflect(-V, n)), F * 0.7);
+  col = mix(col, skyQ(reflect(-V, n), false), F * 0.7);
   let Hh = normalize(L + V);
   col += vec3f(1.0) * (pow(max(dot(n, Hh), 0.0), 220.0) * 1.2 + pow(max(dot(n, Hh), 0.0), 24.0) * 0.08);
   // A soft studio highlight up-left, as in the 2D drawing.
@@ -320,6 +367,98 @@ fn face(lp : vec3f) -> vec4f {
   col += vec3f(1.0) * pow(max(dot(reflect(-V, n), hl), 0.0), 40.0) * 0.45;
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
+  return vec4f(fogged(col, i.wp), 1.0);
+}
+`;
+
+const WGSL_SNOW = WGSL_SCENE + /* wgsl */`
+struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1) fade : f32 };
+fn h1(n : f32) -> f32 { return fract(sin(n) * 43758.5453); }
+@vertex fn vs(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) -> VO {
+  var corners = array<vec2f, 6>(vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1), vec2f(-1,1), vec2f(1,-1), vec2f(1,1));
+  let c = corners[vi];
+  let id = f32(ii) + 1.0;
+  let t = S.cam.w;
+  // Each flake's path is a function of its number and the time: it falls, drifts on the wind,
+  // and flutters, wrapping around a box that follows the camera's view.
+  let box = vec3f(70.0, 26.0, 70.0);
+  let centre = S.cam.xyz + S.camFwd.xyz * 30.0;
+  var p = vec3f(h1(id * 1.17), h1(id * 2.31), h1(id * 3.73)) * box;
+  let fall = 0.8 + 0.7 * h1(id * 5.1);
+  p += vec3f(0.9 * t + 0.5 * sin(t * 0.8 + id), -fall * t, 0.3 * t + 0.5 * sin(t * 0.6 + id * 1.3));
+  p = (fract((p - centre) / box + 0.5) - 0.5) * box + centre;
+  let size = 0.03 + 0.04 * h1(id * 7.7);
+  let w = p + (S.camRight.xyz * c.x + S.camUp.xyz * c.y) * size;
+  var o : VO;
+  o.pos = S.viewProj * vec4f(w, 1.0);
+  o.q = c;
+  let d = length(p - S.cam.xyz);
+  o.fade = smoothstep(3.0, 7.0, d) * (1.0 - smoothstep(30.0, 60.0, d));
+  return o;
+}
+@fragment fn fs(i : VO) -> @location(0) vec4f {
+  let a = (1.0 - smoothstep(0.35, 1.0, length(i.q))) * i.fade * 0.9;
+  if (a < 0.01) { discard; }
+  return vec4f(vec3f(0.97, 0.98, 1.0) * a, a);   // premultiplied
+}
+`;
+
+const WGSL_PROPS = WGSL_SCENE + /* wgsl */`
+struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1) n : vec3f, @location(2) col : vec3f, @location(3) st : vec2f };
+@vertex fn vs(@location(0) p : vec3f, @location(1) n : vec3f, @location(2) c : vec3f, @location(3) st : vec2f) -> VO {
+  var o : VO; o.wp = p; o.pos = S.viewProj * vec4f(p, 1.0); o.n = n; o.col = c; o.st = st; return o;
+}
+@fragment fn fs(i : VO) -> @location(0) vec4f {
+  let n = normalize(i.n);
+  let V = normalize(S.cam.xyz - i.wp);
+  let L = S.sun.xyz;
+  var base = i.col;
+  var gloss = 0.0;
+  if (i.st.x >= 0.0) {   // candy cane: a red spiral stripe with a thin second stripe, glossy
+    let f = fract(i.st.x + i.st.y);
+    base = select(vec3f(0.97, 0.95, 0.93), vec3f(0.78, 0.05, 0.08), f < 0.36);
+    if (f > 0.5 && f < 0.56) { base = vec3f(0.85, 0.2, 0.22); }
+    gloss = 1.0;
+  } else {
+    base = mix(base, vec3f(0.95, 0.97, 1.0), smoothstep(0.55, 0.85, n.y) * i.st.y);   // snow settles on flat tops
+  }
+  var col = base * (0.45 + 0.55 * max(dot(n, L), 0.0) + 0.15 * n.y);
+  let Hh = normalize(L + V);
+  col += vec3f(1.0, 0.97, 0.9) * pow(max(dot(n, Hh), 0.0), 80.0) * 0.6 * gloss;
+  let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
+  col = mix(col, skyQ(reflect(-V, n), false), F * 0.35 * gloss);
+  // Extra haze so the far layers read as soft silhouettes.
+  let dist = length(i.wp - S.cam.xyz);
+  col = mix(col, HORIZON, (1.0 - exp(-dist * 0.006)) * 0.55);
+  return vec4f(fogged(col, i.wp), 1.0);
+}
+`;
+
+const WGSL_ICE = WGSL_SCENE + /* wgsl */`
+struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1) n : vec3f, @location(2) ly : f32 };
+@vertex fn vs(@location(0) p : vec3f, @location(1) n : vec3f, @location(2) inst : vec4f, @location(3) inst2 : vec4f) -> VO {
+  let c = cos(inst.w); let s = sin(inst.w);
+  let rp = vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z) * inst.z;
+  let rn = vec3f(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);
+  var o : VO;
+  o.wp = rp + vec3f(inst.x, inst2.x, inst.y);
+  o.pos = S.viewProj * vec4f(o.wp, 1.0);
+  o.n = rn; o.ly = p.y;
+  return o;
+}
+@fragment fn fs(i : VO) -> @location(0) vec4f {
+  let n = normalize(i.n);
+  let V = normalize(S.cam.xyz - i.wp);
+  let L = S.sun.xyz;
+  // Ice: bright snowy tops, blue where light passes through the thinner, lower ice.
+  let snowTop = smoothstep(0.55, 0.85, n.y);
+  var col = mix(vec3f(0.62, 0.84, 0.95), vec3f(0.95, 0.97, 1.0), clamp(i.ly * 1.4 + 0.25, 0.0, 1.0));
+  col = mix(col, vec3f(0.98, 0.99, 1.0), snowTop);
+  col *= 0.62 + 0.38 * max(dot(n, L), 0.0) + 0.12 * n.y;
+  col += vec3f(0.2, 0.55, 0.7) * pow(clamp(dot(V, -L), 0.0, 1.0), 3.0) * 0.35 * (1.0 - snowTop);
+  let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
+  col = mix(col, skyQ(reflect(-V, n), false), F * 0.4);
+  col = mix(col, vec3f(0.3, 0.72, 0.8), smoothstep(0.15, -0.05, i.wp.y - S.camFwd.w * 0.0) * 0.35);   // waterline glow
   return vec4f(fogged(col, i.wp), 1.0);
 }
 `;
@@ -356,9 +495,9 @@ fn fs(i : VOut) -> FOut {
   if (streak) { off = vec2f(-d.x * i.r.x * U.lens * i.prm.x, 0.0); }
   let rim = smoothstep(0.62, 1.0, l);
   let glint = select(smoothstep(0.34, 0.0, length(d - vec2f(-0.32, -0.42))), smoothstep(0.5, 0.0, abs(d.x + 0.35)) * 0.5, streak);
-  let shade = (glint * 0.7 - rim * 0.35 + d.y * 0.08 * f32(!streak)) * i.prm.z;
+  let shade = (glint * 0.45 - rim * 0.22 + d.y * 0.08 * f32(!streak)) * i.prm.z;
   o.lens = vec4f(off, 1.0, shade);
-  o.tint = vec4f(mix(vec3f(1.0), hue(i.prm.y), 0.25), select(0.4, 0.1, streak));
+  o.tint = vec4f(mix(vec3f(1.0), hue(i.prm.y), 0.2), select(0.25, 0.06, streak));
   return o;
 }
 `;
@@ -456,6 +595,113 @@ function blobMesh(m) {
   return { v: new Float32Array(v), i: new Uint32Array(idx) };
 }
 
+function propsMesh() {
+  const out = [];
+  const push = (p, n, c, st) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
+  const quad = (a, b, c2, d) => { for (const v of [a, b, c2, a, c2, d]) push(...v); };
+  // ---- Candy canes: a tube swept along a J (a straight shaft and a hook over the top) ----
+  for (const [x0, z0, H0, yaw] of CFG.candyCanes) {
+    const H = H0 * 1.45;
+    const r = H * 0.045, R = H * 0.16, pitch = r * 7;
+    const path = [];   // [x, y, nx, ny] in the cane's plane; the binormal is +z
+    const NS = 40;
+    for (let i = 0; i <= NS; i++) { const y = -2 + (H + 2) * i / NS; path.push([0, y, -1, 0]); }
+    const NH = 36;
+    for (let i = 1; i <= NH; i++) {
+      const th = Math.PI - (Math.PI + 0.55) * i / NH;
+      path.push([R + R * Math.cos(th), H + R * Math.sin(th), -Math.cos(th), -Math.sin(th)]);
+    }
+    let sAcc = 0; const sv = [0];
+    for (let i = 1; i < path.length; i++) { sAcc += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); sv.push(sAcc); }
+    const cy = Math.cos(yaw), syw = Math.sin(yaw);
+    const W = (lx, ly, lz) => [x0 + cy * lx + syw * lz, ly, z0 - syw * lx + cy * lz];
+    const WN = (lx, ly, lz) => [cy * lx + syw * lz, ly, -syw * lx + cy * lz];
+    const SIDES = 14;
+    const ring = (k) => {
+      const [px, py, nx, ny] = path[k], pts = [];
+      for (let j = 0; j <= SIDES; j++) {
+        const ph = j / SIDES * Math.PI * 2, c = Math.cos(ph), s2 = Math.sin(ph);
+        const n = [nx * c, ny * c, s2];
+        pts.push([W(px + r * n[0], py + r * n[1], r * n[2]), WN(...n), [1, 1, 1], [sv[k] / pitch, j / SIDES]]);
+      }
+      return pts;
+    };
+    let prev = ring(0);
+    for (let k = 1; k < path.length; k++) {
+      const cur = ring(k);
+      for (let j = 0; j < SIDES; j++) quad(prev[j], cur[j], cur[j + 1], prev[j + 1]);
+      prev = cur;
+    }
+  }
+  // ---- The island: a low noisy dome with snow on top, sand at the waterline ----
+  const [ix, iz, IR, IH, nTrees] = CFG.island;
+  const hgt = (u, v) => {
+    const rr = Math.hypot(u, v / 0.55);
+    const nse = 0.18 * Math.sin(u * 0.11 + 1.2) * Math.sin(v * 0.17 + 0.4) + 0.1 * Math.sin(u * 0.31 + v * 0.23);
+    return IH * Math.pow(Math.max(0, 1 - rr / IR), 1.4) * (1 + nse) - 1.5;
+  };
+  const G = 48, pt = (i, j) => [(i / G * 2 - 1) * IR * 1.05, (j / G * 2 - 1) * IR * 0.6];
+  const vtx = (i, j) => {
+    const [u, v] = pt(i, j), y = hgt(u, v), e = 0.5;
+    const n = norm([hgt(u - e, v) - hgt(u + e, v), 2 * e, hgt(u, v - e) - hgt(u, v + e)]);
+    const sand = y < 0.8;
+    return [[ix + u, y, iz + v], n, sand ? [0.82, 0.78, 0.66] : [0.36, 0.44, 0.38], [-1, sand ? 0.2 : 1]];
+  };
+  for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) quad(vtx(i, j), vtx(i, j + 1), vtx(i + 1, j + 1), vtx(i + 1, j));
+  // ---- Pines: stacked cones on the island ----
+  let seed = 7; const rr = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let t = 0; t < nTrees; t++) {
+    const a = rr() * Math.PI * 2, d = Math.sqrt(rr()) * IR * 0.62;
+    const u = Math.cos(a) * d, v = Math.sin(a) * d * 0.55, y0 = hgt(u, v);
+    if (y0 < 1.5) continue;
+    const th = 7 + rr() * 9, w = th * 0.32;
+    const green = [0.1 + rr() * 0.05, 0.3 + rr() * 0.08, 0.2 + rr() * 0.05];
+    for (let tier = 0; tier < 3; tier++) {
+      const base = y0 + th * (0.12 + tier * 0.25), top = base + th * 0.45, rad = w * (1 - tier * 0.25), SEG = 10;
+      for (let k = 0; k < SEG; k++) {
+        const a0 = k / SEG * Math.PI * 2, a1 = (k + 1) / SEG * Math.PI * 2;
+        const slope = rad / (top - base);
+        const n0 = norm([Math.cos(a0), slope, Math.sin(a0)]), n1 = norm([Math.cos(a1), slope, Math.sin(a1)]);
+        const P0 = [ix + u + Math.cos(a0) * rad, base, iz + v + Math.sin(a0) * rad], P1 = [ix + u + Math.cos(a1) * rad, base, iz + v + Math.sin(a1) * rad];
+        push(P0, n0, green, [-1, 0.6]); push(P1, n1, green, [-1, 0.6]); push([ix + u, top, iz + v], norm([n0[0] + n1[0], 2, n0[2] + n1[2]]), [0.9, 0.93, 0.96], [-1, 0.6]);
+      }
+    }
+  }
+  return new Float32Array(out);
+}
+
+function icebergMesh() {
+  // An icosphere, roughened with noise, flattened into a plateau on top and deepened below the
+  // waterline, then flat-shaded so each facet catches the light.
+  const t = (1 + Math.sqrt(5)) / 2;
+  let V = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]].map(norm);
+  let F = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  for (let s = 0; s < 2; s++) {
+    const cache = new Map(), NF = [];
+    const mid = (a, b) => { const key = a < b ? a + ',' + b : b + ',' + a; if (!cache.has(key)) { cache.set(key, V.length); V.push(norm(V[a].map((x, i) => (x + V[b][i]) / 2))); } return cache.get(key); };
+    for (const [a, b, c] of F) { const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a); NF.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); }
+    F = NF;
+  }
+  const P = V.map(([x, y, z]) => {
+    const nse = Math.sin(x * 3.1 + 1.3) * Math.sin(y * 2.7 + 0.4) * Math.sin(z * 3.3 + 2.1) + 0.5 * Math.sin(x * 6.1 + z * 5.3);
+    const r = 1 + 0.32 * nse;
+    let px = x * r * 1.15, py = y * r * 0.8, pz = z * r;
+    if (py > 0.42) py = 0.42 + (py - 0.42) * 0.2;   // plateau
+    if (py < 0) py *= 1.6;                           // bulk below the water
+    return [px, py, pz];
+  });
+  const out = [];
+  for (const [a, b, c] of F) {
+    const u = P[b].map((x, i) => x - P[a][i]), w = P[c].map((x, i) => x - P[a][i]);
+    let n = norm(cross(u, w));
+    const ctr = [0, 1, 2].map((i) => (P[a][i] + P[b][i] + P[c][i]) / 3);
+    if (dot(n, ctr) < 0) n = n.map((x) => -x);
+    const tri = dot(cross(u, w), ctr) < 0 ? [a, c, b] : [a, b, c];
+    for (const id of tri) out.push(...P[id], ...n);
+  }
+  return new Float32Array(out);
+}
+
 // ------------------------------------------------------------------ main
 async function main() {
   if (!navigator.gpu) { log('ERROR no navigator.gpu'); return; }
@@ -471,7 +717,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 384, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 400, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -493,6 +739,26 @@ async function main() {
       fragment: { module: mod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
       primitive: { topology: 'triangle-list', cullMode: cull }, depthStencil: depth, multisample: ms });
   };
+  const snowMod = device.createShaderModule({ code: WGSL_SNOW });
+  const snowPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: snowMod, entryPoint: 'vs' },
+    fragment: { module: snowMod, entryPoint: 'fs', targets: [{ format: SC_FMT, blend: {
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] },
+    primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }, multisample: ms });
+  const iceMod = device.createShaderModule({ code: WGSL_ICE });
+  const icePipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: iceMod, entryPoint: 'vs', buffers: [
+      { arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] },
+      { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x4' }, { shaderLocation: 3, offset: 16, format: 'float32x4' }] }] },
+    fragment: { module: iceMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
+    primitive: { topology: 'triangle-list', cullMode: 'back' }, depthStencil: ds, multisample: ms });
+  const propMod = device.createShaderModule({ code: WGSL_PROPS });
+  const propPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: propMod, entryPoint: 'vs', buffers: [{ arrayStride: 44, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x3' }, { shaderLocation: 3, offset: 36, format: 'float32x2' }] }] },
+    fragment: { module: propMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
   const skyPipe = mk(WGSL_SKY, false, { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' });
   const oceanPipe = mk(WGSL_OCEAN, false);
   const plazaPipe = mk(WGSL_PLAZA, true, ds, 'back');
@@ -501,6 +767,13 @@ async function main() {
   const upload = (arr, usage) => { const b = device.createBuffer({ size: arr.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, arr); return b; };
   const plaza = plazaMesh(CFG.plaza, CFG.plazaTop, -4);
   const plazaV = upload(plaza.v, GPUBufferUsage.VERTEX), plazaI = upload(plaza.i, GPUBufferUsage.INDEX);
+  const propM = propsMesh();
+  const propV = upload(propM, GPUBufferUsage.VERTEX);
+  log(`props ${propM.length / 11 / 3 | 0} triangles`);
+  const iceM = icebergMesh();
+  const iceV = upload(iceM, GPUBufferUsage.VERTEX);
+  const iceInst = new Float32Array(CFG.icebergs.length * 8);
+  const iceInstBuf = device.createBuffer({ size: Math.max(32, iceInst.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const blobM = blobMesh(MODEL);
   const blobV = upload(blobM.v, GPUBufferUsage.VERTEX), blobI = upload(blobM.i, GPUBufferUsage.INDEX);
   const oi = [];
@@ -529,23 +802,26 @@ async function main() {
   const compU = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
-  let dpr = 1, msaaTex, depthTex, sceneTex, lensTex, tintTex, compBg;
+  let lensCleared = false, dpr = 1, msaaTex, depthTex, sceneTex, lensTex, tintTex, compBg;
   function build() {
     dpr = window.devicePixelRatio || 1;
     const cw = Math.max(1, Math.round(innerWidth * dpr)), chh = Math.max(1, Math.round(innerHeight * dpr));
     if (canvas.width === cw && canvas.height === chh && sceneTex) return;
     canvas.width = cw; canvas.height = chh;
     for (const t of [msaaTex, depthTex, sceneTex, lensTex, tintTex]) t?.destroy();
-    msaaTex = device.createTexture({ size: [cw, chh], format: SC_FMT, sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
-    depthTex = device.createTexture({ size: [cw, chh], format: 'depth24plus', sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
-    sceneTex = device.createTexture({ size: [cw, chh], format: SC_FMT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const scale = CFG.renderScale || (dpr >= 2 ? 0.62 : 0.8);
+    const rw = Math.max(1, Math.round(cw * scale)), rh = Math.max(1, Math.round(chh * scale));
+    lensCleared = false;
+    msaaTex = device.createTexture({ size: [rw, rh], format: SC_FMT, sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    depthTex = device.createTexture({ size: [rw, rh], format: 'depth24plus', sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    sceneTex = device.createTexture({ size: [rw, rh], format: SC_FMT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     const hw = Math.ceil(cw / 2), hh = Math.ceil(chh / 2);
     lensTex = device.createTexture({ size: [hw, hh], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     tintTex = device.createTexture({ size: [hw, hh], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     compBg = device.createBindGroup({ layout: compPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: compU } }, { binding: 1, resource: sceneTex.createView() },
       { binding: 2, resource: lensTex.createView() }, { binding: 3, resource: tintTex.createView() }, { binding: 4, resource: sampler }] });
-    log(`ocean scene ${cw}x${chh} (dpr ${dpr}), msaa ${MSAA}, ocean ${OCEAN_N}x${OCEAN_N}`);
+    log(`ocean scene ${rw}x${rh} drawn for ${cw}x${chh} (dpr ${dpr}), msaa ${MSAA}, ocean ${OCEAN_N}x${OCEAN_N}`);
   }
   build();
   let resizeTimer;
@@ -565,6 +841,9 @@ async function main() {
   window.setNight = (on) => { nightTarget = on ? 1 : 0; };
   let paused = false;
   window.setPaused = (p) => { paused = !!p; if (!paused) last = performance.now(); };
+  // Saver (Low Power Mode or a hot Mac): half the frame rate.
+  let saver = false;
+  window.setSaver = (on) => { if (saver !== !!on) { saver = !!on; divisor = 0; } };
 
   // ---------------- camera
   const cam = { pos: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tan: 0, asp: 1, vp: null };
@@ -574,10 +853,10 @@ async function main() {
     parX += (px - parX) * (1 - Math.exp(-dt * 1.5)); parY += (py - parY) * (1 - Math.exp(-dt * 1.5));
     const yaw = -0.32 + 0.1 * Math.sin(t * 0.021) + parX * 0.05;
     const T = CFG.camTarget;
-    const h = CFG.camHeight + 0.25 * Math.sin(t * 0.13) + parY * 0.4;
+    const h = CFG.camHeight + parY * 0.4;
     cam.pos = [T[0] + Math.sin(yaw) * CFG.camRadius, h, T[2] + Math.cos(yaw) * CFG.camRadius];
-    const at = [T[0], T[1] + 0.1 * Math.sin(t * 0.11), T[2]];
-    cam.asp = canvas.width / canvas.height;
+    const at = [T[0], T[1], T[2]];
+    cam.asp = innerWidth / innerHeight;
     const fov = CFG.fovY * Math.PI / 180;
     cam.tan = Math.tan(fov / 2);
     const view = M4.look(cam.pos, at, [0, 1, 0]);
@@ -599,14 +878,16 @@ async function main() {
   const P = CFG.plaza, SZ = CFG.blobSize, G = 18;
   const onPlaza = (x, z, m = 0) => Math.abs(x) < P - m && Math.abs(z) < P - m;
   const groundAt = (x, z, t) => onPlaza(x, z, 0.15) ? CFG.plazaTop : waveHeight(x, z, t) - 0.42 * SZ;
-  const b = { x: -2.6, z: 0.8, y: CFG.plazaTop, vx: 0, vy: 0, vz: 0, air: false, crouch: 0, yaw: 0.4, yawT: 0.4, spin: 0,
-    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, blink: 1, blinkAt: 2, act: null, swim: false };
+  const hosted = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.droplet);
+  const b = { present: !hosted, nb: { left: false, right: false }, x: -2.6, z: 0.8, y: CFG.plazaTop, vx: 0, vy: 0, vz: 0, air: false, crouch: 0, yaw: 0.4, yawT: 0.4, spin: 0,
+    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, gazeU: 0, gazeV: 0, gazeTU: 0, gazeTV: 0, mouth: 0.3, mouthT: 0.3, moodAt: 3, blink: 1, blinkAt: 2, act: null, swim: false };
   const ripples = [{ x: 0, z: 0, t0: -99, a: 0 }, { x: 0, z: 0, t0: -99, a: 0 }];
   let ripIdx = 0;
   function splash(x, z, a) { ripples[ripIdx] = { x, z, t0: clock, a }; ripIdx = 1 - ripIdx; }
   function faceCamera() { return Math.atan2(cam.pos[0] - b.x, cam.pos[2] - b.z); }
   function hop(tx, tz, big = false) {   // start a hop toward (tx, tz); returns false if airborne
     if (b.air || b.crouch > 0) return false;
+    if (!b.allowWater) { const m = P - 0.7; tx = clamp(tx, -m, m); tz = clamp(tz, -m, m); }   // stay on the plaza
     let dx = tx - b.x, dz = tz - b.z; const d = Math.hypot(dx, dz);
     const lim = big ? 3.4 : CFG.maxHop;
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
@@ -634,6 +915,7 @@ async function main() {
       if (b.y <= gy && b.vy < 0) {   // landing: the squash spring takes the impact
         const water = !onPlaza(b.x, b.z, 0.15);
         b.svy -= Math.min(9, -b.vy * 0.45);
+        if (-b.vy > 9 && b.expr === 0) { b.expr = 1; b.mouthT = 1; setTimeout(() => { if (b.expr === 1 && b.act && b.act.name !== 'dance') { b.expr = 0; b.mouthT = 0.3; } }, 700); }
         if (water && !b.swim) splash(b.x, b.z, 0.22);
         b.swim = water; b.air = false; b.y = gy; b.vx = b.vz = b.vy = 0; b.syT = 1;
       }
@@ -647,19 +929,41 @@ async function main() {
     b.sy += b.svy * dt;
     let dy = b.yawT - b.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     b.yaw += dy * (1 - Math.exp(-dt * 7));
+    // Gaze: toward the pointer when it is near, otherwise toward the camera, with small glances.
+    const look = ptr.world && clock - ptr.movedAt < 4 ? ptr.world : (Math.random() < dt * 0.5 ? null : undefined);
+    if (look) {
+      let a = Math.atan2(look[0] - b.x, look[1] - b.z) - (b.yaw + b.spin); a = Math.atan2(Math.sin(a), Math.cos(a));
+      b.gazeTU = clamp(a * 1.5, -1, 1); b.gazeTV = -0.3;
+    } else if (look === null) { b.gazeTU = rnd(-0.8, 0.8); b.gazeTV = rnd(-0.4, 0.6); }
+    b.gazeU += (b.gazeTU - b.gazeU) * (1 - Math.exp(-dt * 10)); b.gazeV += (b.gazeTV - b.gazeV) * (1 - Math.exp(-dt * 10));
+    b.mouth += (b.mouthT - b.mouth) * (1 - Math.exp(-dt * 12));
     // Blinks
     if (clock > b.blinkAt) { b.blinkPhase = 0; b.blinkAt = clock + rnd(2, 5.5); }
     if (b.blinkPhase !== undefined) { b.blinkPhase += dt / 0.16; b.blink = Math.abs(Math.cos(Math.min(1, b.blinkPhase) * Math.PI)); if (b.blinkPhase >= 1) { b.blinkPhase = undefined; b.blink = 1; } }
   }
   // Each animation: start() then update(dt) -> true when finished.
   const LIB = {
-    idle: { start(a) { a.dur = rnd(1.5, 4); b.expr = 0; b.yawT = faceCamera() + rnd(-0.5, 0.5); },
-      update(a) { b.syT = 1 + 0.035 * Math.sin(a.t * 3.2); b.leanZ = 0.03 * Math.sin(a.t * 1.3); return a.t > a.dur; } },
+    idle: { start(a) { a.dur = rnd(2, 5); b.expr = 0; b.mouthT = 0.3; b.yawT = faceCamera() + rnd(-0.5, 0.5); a.moodAt = rnd(0.6, 1.8); },
+      update(a) {
+        b.syT = 1 + 0.035 * Math.sin(a.t * 3.2); b.leanZ = 0.03 * Math.sin(a.t * 1.3);
+        if (a.t > a.moodAt) {   // its mood drifts while it idles
+          const r = Math.random();
+          b.expr = r < 0.35 ? 0 : r < 0.55 ? 1 : r < 0.66 ? 5 : r < 0.76 ? 7 : r < 0.86 ? 6 : r < 0.93 ? 4 : 0;
+          b.mouthT = b.expr === 1 ? rnd(0.5, 1) : rnd(0.1, 0.5);
+          a.moodAt = a.t + rnd(1.2, 3);
+        }
+        return a.t > a.dur; } },
+    wink: { start(a) { b.yawT = faceCamera(); b.expr = 0; b.leanZ = 0; },
+      update(a) { if (a.t > 0.4 && a.t < 1.3) { b.expr = 4; b.leanZ = -0.12; b.mouthT = 0.7; } else { b.leanZ = 0; } if (a.t > 1.8) { b.expr = 0; return true; } return false; } },
+    giggle: { start(a) { b.yawT = faceCamera(); b.expr = 1; b.mouthT = 1; },
+      update(a) { b.leanZ = 0.07 * Math.sin(a.t * 30); b.syT = 1 + 0.05 * Math.abs(Math.sin(a.t * 15)); b.mouthT = 0.6 + 0.4 * Math.abs(Math.sin(a.t * 15)); if (a.t > 1.6) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
+    blep: { start(a) { b.yawT = faceCamera(); b.expr = 6; b.mouthT = 0.4; b.leanX = -0.08; },
+      update(a) { if (a.t > 2.2) { b.leanX = 0; b.expr = 0; return true; } return false; } },
     wander: { start(a) { a.target = [rnd(-P + 1, P - 1), rnd(-P + 1, P - 1)]; b.expr = 0; },
       update(a) { if (b.air || b.crouch > 0) return false; if (Math.hypot(a.target[0] - b.x, a.target[1] - b.z) < 0.2) return true; a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(...a.target); a.wait = rnd(0.1, 0.35); } return a.t > 12; } },
     lookAround: { start(a) { a.dur = rnd(2.5, 4); a.base = b.yaw; b.expr = 0; },
       update(a) { b.yawT = a.base + 1.1 * Math.sin(a.t * 1.6); b.leanX = -0.08 * Math.abs(Math.sin(a.t * 1.6)); return a.t > a.dur; } },
-    dance: { start(a) { a.dur = rnd(3, 5); b.expr = 1; b.yawT = faceCamera(); },
+    dance: { start(a) { a.dur = rnd(3, 5); b.expr = 1; b.mouthT = 1; b.yawT = faceCamera(); },
       update(a) { b.leanZ = 0.22 * Math.sin(a.t * 7); b.syT = 1 + 0.12 * Math.sin(a.t * 14); if (!b.air && Math.sin(a.t * 3.5) > 0.97) { hop(b.x, b.z); } if (a.t > a.dur) { b.leanZ = 0; return true; } return false; } },
     spin: { start(a) { b.expr = 1; a.phase = 0; b.yawT = faceCamera(); },
       update(a) { if (a.phase === 0 && !b.air && b.crouch <= 0) { hop(b.x + rnd(-0.3, 0.3), b.z + rnd(-0.3, 0.3), true); b.pending.dx *= 0.3; a.phase = 1; }
@@ -674,21 +978,51 @@ async function main() {
         else if (!b.swim) return true;
         return a.t > 30;
       } },
-    surprised: { start(a) { b.expr = 3; b.yawT = faceCamera(); hop(b.x, b.z); b.leanX = -0.25; },
+    surprised: { start(a) { b.expr = 3; b.mouthT = 1; b.yawT = faceCamera(); hop(b.x, b.z); b.leanX = -0.25; },
       update(a) { if (a.t > 1.4) { b.leanX = 0; b.expr = 0; return true; } return false; } },
-    curious: { start(a) { a.target = ptr.world; b.expr = 0; },
+    curious: { start(a) { a.target = ptr.world; b.expr = 7; },
       update(a) { if (!a.target || b.air || b.crouch > 0) return false; const d = Math.hypot(a.target[0] - b.x, a.target[1] - b.z); if (d < 0.9) { b.expr = 1; b.yawT = faceCamera(); return true; } a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(...a.target); a.wait = rnd(0.05, 0.2); } return a.t > 10; } },
   };
-  function startAct(name) { b.act = { name, t: 0 }; LIB[name].start(b.act); }
+  function startAct(name) { b.allowWater = name === 'swim' || name === 'travel'; b.act = { name, t: 0 }; LIB[name].start(b.act); }
   function chooseAct() {
+    if (!b.present) return startAct('idle');
     if (night > 0.5) return startAct('nap');
+    if ((b.nb.left || b.nb.right) && Math.random() < 0.09) return startAct('travel');
     if (b.swim) return startAct('swim');
     const r = Math.random();
-    startAct(r < 0.34 ? 'wander' : r < 0.52 ? 'idle' : r < 0.64 ? 'lookAround' : r < 0.75 ? 'dance' : r < 0.84 ? 'spin' : r < 0.94 ? 'swim' : 'nap');
+    startAct(r < 0.32 ? 'wander' : r < 0.5 ? 'idle' : r < 0.6 ? 'lookAround' : r < 0.7 ? 'dance' : r < 0.77 ? 'spin' : r < 0.83 ? 'wink' : r < 0.89 ? 'giggle' : r < 0.94 ? 'blep' : 'nap');   // 'swim' only on request
   }
   startAct('idle');
+  // ---- Travelling between screens (the native host tells each page where the droplet is) ----
+  function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
+  function project(x, y, z) { const m = cam.vp; const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w]; }
+  window.setNeighbors = (left, right) => { b.nb = { left: !!left, right: !!right }; };
+  window.dropletHome = (here) => { b.present = !!here; if (here) { b.x = -2.6; b.z = 0.8; b.y = CFG.plazaTop; b.air = false; startAct('idle'); } divisor = 0; };
+  window.dropletArrive = (fromSide) => {   // fly in from that side of this screen and land on the plaza
+    const sgn = fromSide === 'left' ? -1 : 1;
+    const land = [clamp(sgn * 2.5 + rnd(-1, 1), -P + 1, P - 1), rnd(-2, 2)];
+    const T = 1.1;
+    b.x = land[0] + cam.right[0] * sgn * 13; b.z = land[1] + cam.right[2] * sgn * 13; b.y = 5;
+    b.vx = (land[0] - b.x) / T; b.vz = (land[1] - b.z) / T; b.vy = (CFG.plazaTop - b.y) / T + G * T / 2;
+    b.air = true; b.swim = false; b.present = true; b.expr = 1; b.mouthT = 1; b.yawT = Math.atan2(b.vx, b.vz);
+    b.act = { name: 'idle', t: 0 }; LIB.idle.start(b.act); divisor = 0;
+  };
+  LIB.travel = { start(a) { a.sgn = b.nb.left && b.nb.right ? (Math.random() < 0.5 ? -1 : 1) : b.nb.left ? -1 : 1; a.phase = 0; b.expr = 1; b.mouthT = 1; b.allowWater = true; },
+    update(a) {
+      if (a.phase === 0) {   // a little run-up, then a big leap out of the side of the screen
+        if (b.air || b.crouch > 0) return false;
+        b.yawT = Math.atan2(cam.right[0] * a.sgn, cam.right[2] * a.sgn);
+        b.vx = cam.right[0] * a.sgn * 11; b.vz = cam.right[2] * a.sgn * 11; b.vy = 10;
+        b.air = true; b.svy += 3.5; a.phase = 1;
+      } else if (a.phase === 1) {
+        const [nx, ny] = project(b.x, b.y + 0.5, b.z);
+        if (Math.abs(nx) > 1.2 || ny < -1.3) { b.present = false; post({ leave: a.sgn < 0 ? 'left' : 'right' }); a.phase = 2; }
+      }
+      return a.phase === 2;
+    } };
   function brain(dt) {
     ptr.world = pointerOnPlaza();
+    if (!b.present) return;
     const a = b.act; a.t += dt;
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
@@ -705,13 +1039,13 @@ async function main() {
   function glassStep(dt, t) {
     const Wc = innerWidth, Hc = innerHeight;
     if (beads.length < CFG.glassMaxBeads && Math.random() < CFG.glassBeadsPerMpx * Wc * Hc / 1e6 * dt)
-      beads.push({ hue: Math.random(), x: rnd(0, Wc), y: rnd(0, Hc), r: 0, target: Math.random() < 0.75 ? rnd(2.2, 4.5) : rnd(5, 11), life: rnd(90, 240) });
+      beads.push({ hue: Math.random(), x: rnd(0, Wc), y: rnd(0, Hc), r: 0, target: Math.random() < 0.8 ? rnd(1.5, 3.5) : rnd(4, 7), life: rnd(90, 240) });
     if (t >= nextPour) {
       const I = Math.random() ** 1.4;
       const n = Math.round(CFG.glassPourDrops[0] + I * (CFG.glassPourDrops[1] - CFG.glassPourDrops[0]));
       const span = rnd(0.6, 1.4) + I * 1.2;
-      for (let k = 0; k < n; k++) pending.push({ at: t + rnd(0, span), x: rnd(0.02, 0.98) * Wc, r: CFG.glassRunR * rnd(1.0, 1.3 + 1.7 * I), vy: rnd(60, 140 + 140 * I) });
-      if (I > 0.6 && b.act && ['idle', 'wander', 'lookAround'].includes(b.act.name) && !b.swim) startAct('surprised');
+      for (let k = 0; k < n; k++) pending.push({ at: t + rnd(0, span), x: rnd(0.02, 0.98) * Wc, r: CFG.glassRunR * rnd(1.0, 1.2 + 0.8 * I), vy: rnd(60, 140 + 140 * I) });
+      if (CFG.glass && I > 0.6 && b.act && ['idle', 'wander', 'lookAround'].includes(b.act.name) && !b.swim) startAct('surprised');
       nextPour = t + rnd(CFG.glassPourEvery[0], CFG.glassPourEvery[1]);
     }
     for (let k = pending.length - 1; k >= 0; k--) { const p = pending[k]; if (t < p.at) continue;
@@ -748,13 +1082,23 @@ async function main() {
   }
 
   // ---------------- frame
-  const su = new Float32Array(96);
+  const su = new Float32Array(100);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
+  // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
+  let tick = 0, divisor = 1, probeN = 0, probeT0 = 0, screenHz = 0;
   function frame(now) {
     requestAnimationFrame(frame);
+    if (paused) { last = now; return; }
+    if (probeN === 0) probeT0 = now;
+    if (probeN <= 60) { probeN++; if (probeN === 61) { screenHz = 60000 / (now - probeT0); divisor = 0; } }
+    if (divisor === 0 && screenHz) {   // recomputed whenever the droplet arrives or leaves
+      divisor = Math.max(1, Math.round(screenHz / ((b.present ? CFG.targetFps : CFG.idleFps) / (saver ? 2 : 1))));
+      log(`refresh ~${screenHz.toFixed(0)}Hz, drawing every ${divisor} -> ${(screenHz / divisor).toFixed(0)}fps (droplet ${b.present ? 'here' : 'away'})`);
+    }
+    if (divisor === 0) divisor = 1;
+    if ((tick++ % divisor) !== 0) return;
     const raw = now - last; last = now;
-    if (paused) return;
     if (raw > 0 && raw < 200) { fCount++; fSum += raw; fSum2 += raw * raw; fMax = Math.max(fMax, raw); }
     if (now > reportAt) { const m = fSum / Math.max(1, fCount), sd = Math.sqrt(Math.max(0, fSum2 / Math.max(1, fCount) - m * m));
       log(`fps ${(1000 / m).toFixed(1)} frame ms mean ${m.toFixed(2)} sd ${sd.toFixed(2)} max ${fMax.toFixed(1)} act ${b.act.name}`);
@@ -784,6 +1128,7 @@ async function main() {
     su.set([...MODEL.color, 1], 80); su.set([...MODEL.deep, 1], 84);
     su.set([ripples[0].x, ripples[0].z, clock - ripples[0].t0, ripples[0].a], 88);
     su.set([ripples[1].x, ripples[1].z, clock - ripples[1].t0, ripples[1].a], 92);
+    su.set([b.gazeU, b.gazeV, b.mouth, 0], 96);
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -793,17 +1138,24 @@ async function main() {
     sp.setBindGroup(0, sceneBg);
     sp.setPipeline(skyPipe); sp.draw(3);
     sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length);
-    sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length);
+    if (b.present) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
+    // Icebergs ride the swell at their centres.
+    CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));
+    device.queue.writeBuffer(iceInstBuf, 0, iceInst);
+    sp.setPipeline(propPipe); sp.setVertexBuffer(0, propV); sp.draw(propM.length / 11);
+    sp.setPipeline(icePipe); sp.setVertexBuffer(0, iceV); sp.setVertexBuffer(1, iceInstBuf); sp.draw(iceM.length / 6, CFG.icebergs.length);
     sp.setPipeline(oceanPipe); sp.setIndexBuffer(oceanI, 'uint32'); sp.drawIndexed(oi.length);
+    sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes);
     sp.end();
 
-    const nGlass = glassStep(dt, clock);
+    const nGlass = CFG.glass ? glassStep(dt, clock) : 0;
+    if (CFG.glass || !lensCleared) { lensCleared = true;
     device.queue.writeBuffer(lensU, 0, new Float32Array([canvas.width, canvas.height, CFG.glassLens, 0]));
     const lp = enc.beginRenderPass({ colorAttachments: [
       { view: lensTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
       { view: tintTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] }] });
     if (nGlass) { lp.setPipeline(lensPipe); lp.setBindGroup(0, lensBg); lp.setVertexBuffer(0, glassBuf); lp.draw(6, nGlass); }
-    lp.end();
+    lp.end(); }
 
     device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, night, CFG.glassAberration, CFG.lensAberration, 0, 0, 0]));
     const cp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
@@ -813,6 +1165,7 @@ async function main() {
   }
   requestAnimationFrame(frame);
   log('ocean started, model ' + (MODEL ? 'ok' : 'missing'));
+  if (hosted) post({ ready: true });
 }
 main().catch((e) => log('ERROR ' + (e && e.stack || e)));
 })();

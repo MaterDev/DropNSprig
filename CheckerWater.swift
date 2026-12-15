@@ -41,6 +41,17 @@ func setWebKitFeature(_ prefs: WKPreferences, key: String, enabled: Bool) {
     log("feature \(key) = \(enabled)")
 }
 
+/// Receives the droplet's messages from a page ("ready", "leave left/right") and hands them to the app.
+final class DropletHandler: NSObject, WKScriptMessageHandler {
+    weak var app: App?
+    let index: Int
+    init(app: App, index: Int) { self.app = app; self.index = index }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard let body = m.body as? [String: Any] else { return }
+        DispatchQueue.main.async { self.app?.dropletMessage(from: self.index, body) }
+    }
+}
+
 final class WallWindow: NSWindow {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -53,7 +64,10 @@ final class Wall {
     var lastPointer = CGPoint(x: -1, y: -1)
     var lastInside = false
 
-    init(screen: NSScreen, index: Int) {
+    var visible = true
+    var userPaused = false
+
+    init(screen: NSScreen, index: Int, app: App) {
         self.screen = screen
         window = WallWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
         window.setFrame(screen.frame, display: false)
@@ -68,6 +82,7 @@ final class Wall {
         let config = WKWebViewConfiguration()
         let hz = screen.maximumFramesPerSecond
         config.userContentController.add(LogHandler(tag: "screen \(index) \(hz)Hz"), name: "log")
+        config.userContentController.add(DropletHandler(app: app, index: index), name: "droplet")
         // Render at the screen's own refresh rate instead of WebKit's default ~60fps cap,
         // and make sure WebGPU is on.
         setWebKitFeature(config.preferences, key: "PreferPageRenderingUpdatesNear60FPSEnabled", enabled: false)
@@ -92,12 +107,17 @@ final class Wall {
         web.evaluateJavaScript("window.setPointer && window.setPointer(\(p.x), \(p.y), \(inside))")
     }
 
-    func setPaused(_ paused: Bool) {
-        web.evaluateJavaScript("window.setPaused && window.setPaused(\(paused))")
+    /// Draws only while some of this screen's desktop is visible and the session is active.
+    func applyPause() {
+        web.evaluateJavaScript("window.setPaused && window.setPaused(\(userPaused || !visible))")
     }
+    func setPaused(_ paused: Bool) { userPaused = paused; applyPause() }
+    func js(_ code: String) { web.evaluateJavaScript(code) }
 
+    deinit { }
     func close() {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "log")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "droplet")
         window.orderOut(nil)
         window.close()
     }
@@ -125,7 +145,55 @@ final class App: NSObject, NSApplicationDelegate {
         nc.addObserver(self, selector: #selector(scheduleRebuild), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scheduleRebuild),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(powerChanged), name: .NSProcessInfoPowerStateDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(powerChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
     }
+
+    // ---- One droplet across all screens ----
+    var dropletAt = 0
+
+    /// The screen to the left or right of screen i, by how the displays are arranged.
+    func neighbor(of i: Int, side: String) -> Int? {
+        let f = walls[i].screen.frame
+        let others = walls.indices.filter { $0 != i }.filter {
+            let g = walls[$0].screen.frame
+            let overlapsY = g.maxY > f.minY && g.minY < f.maxY
+            return overlapsY && (side == "left" ? g.midX < f.midX : g.midX > f.midX)
+        }
+        return others.min { abs(walls[$0].screen.frame.midX - f.midX) < abs(walls[$1].screen.frame.midX - f.midX) }
+    }
+
+    func dropletMessage(from i: Int, _ body: [String: Any]) {
+        guard i < walls.count else { return }
+        if body["ready"] != nil {
+            // It stays home: no neighbours are offered, so it never leaps off to another screen.
+            // (Pass the real neighbours here to let it travel: see neighbor(of:side:).)
+            walls[i].js("window.setNeighbors && window.setNeighbors(false, false)")
+            walls[i].js("window.dropletHome && window.dropletHome(\(i == dropletAt))")
+            sendPower(to: walls[i])
+        } else if let side = body["leave"] as? String, i == dropletAt {
+            if let j = neighbor(of: i, side: side) {
+                dropletAt = j
+                let from = side == "left" ? "right" : "left"   // leaving left means entering the next screen from its right
+                log("droplet: screen \(i) -> \(j)")
+                walls[j].js("window.dropletArrive && window.dropletArrive('\(from)')")
+            } else {
+                walls[i].js("window.dropletArrive && window.dropletArrive('\(side)')")
+            }
+        }
+    }
+
+    // ---- Power: hidden screens stop; Low Power Mode or heat halves the work ----
+    @objc func occlusionChanged(_ n: Notification) {
+        guard let win = n.object as? NSWindow, let w = walls.first(where: { $0.window === win }) else { return }
+        let vis = win.occlusionState.contains(.visible)
+        if vis != w.visible { w.visible = vis; w.applyPause(); log("screen \(w.screen.localizedName): \(vis ? "visible, drawing" : "covered, paused")") }
+    }
+    var saver: Bool {
+        ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    }
+    func sendPower(to w: Wall) { w.js("window.setSaver && window.setSaver(\(saver))") }
+    @objc func powerChanged() { DispatchQueue.main.async { log("power saver: \(self.saver)"); self.walls.forEach { self.sendPower(to: $0) } } }
 
     @objc func pause() { log("pause"); walls.forEach { $0.setPaused(true) } }
     @objc func resume() { log("resume"); walls.forEach { $0.setPaused(false) } }
@@ -145,7 +213,13 @@ final class App: NSObject, NSApplicationDelegate {
 
     func rebuild() {
         walls.forEach { $0.close() }
-        walls = NSScreen.screens.enumerated().map { Wall(screen: $0.element, index: $0.offset) }
+        walls = NSScreen.screens.enumerated().map { Wall(screen: $0.element, index: $0.offset, app: self) }
+        // The droplet lives on the leftmost screen (with one screen, that screen).
+        dropletAt = walls.indices.min { walls[$0].screen.frame.minX < walls[$1].screen.frame.minX } ?? 0
+        for w in walls {
+            NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged(_:)),
+                                                   name: NSWindow.didChangeOcclusionStateNotification, object: w.window)
+        }
         log("screens \(walls.count)")
     }
 }
