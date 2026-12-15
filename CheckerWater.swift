@@ -1,0 +1,160 @@
+// CheckerWater: shows web/index.html as a live desktop wallpaper, one window per screen,
+// sitting just below the desktop icons. Each screen runs its own simulation and renders at
+// that screen's own refresh rate (no video, so no frame-rate mismatch).
+//
+// The host also feeds the pointer position to the page (the wallpaper never receives mouse
+// events itself), pauses rendering while screens sleep or the session is locked, and rebuilds
+// when displays change.
+
+import Cocoa
+import WebKit
+
+let exeDir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+let webDir = exeDir.appendingPathComponent("web")
+let indexURL = webDir.appendingPathComponent("index.html")
+
+func log(_ s: String) {
+    FileHandle.standardError.write(("\(Date()) " + s + "\n").data(using: .utf8)!)
+}
+
+final class LogHandler: NSObject, WKScriptMessageHandler {
+    let tag: String
+    init(tag: String) { self.tag = tag }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        log("[\(tag)] \(m.body)")
+    }
+}
+
+/// Turns WebKit feature flags on or off through WKPreferences' feature list (SPI on macOS;
+/// used only for this local wallpaper). Unknown keys are ignored.
+func setWebKitFeature(_ prefs: WKPreferences, key: String, enabled: Bool) {
+    let featuresSel = NSSelectorFromString("_features")
+    let setSel = NSSelectorFromString("_setEnabled:forFeature:")
+    guard WKPreferences.responds(to: featuresSel), prefs.responds(to: setSel),
+          let list = (WKPreferences.self as AnyObject).perform(featuresSel)?.takeUnretainedValue() as? [NSObject],
+          let feature = list.first(where: { ($0.value(forKey: "key") as? String) == key }) else {
+        log("feature \(key): not available"); return
+    }
+    typealias Fn = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+    let fn = unsafeBitCast(prefs.method(for: setSel), to: Fn.self)
+    fn(prefs, setSel, enabled, feature)
+    log("feature \(key) = \(enabled)")
+}
+
+final class WallWindow: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class Wall {
+    let screen: NSScreen
+    let window: WallWindow
+    let web: WKWebView
+    var lastPointer = CGPoint(x: -1, y: -1)
+    var lastInside = false
+
+    init(screen: NSScreen, index: Int) {
+        self.screen = screen
+        window = WallWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+        window.setFrame(screen.frame, display: false)
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        window.ignoresMouseEvents = true
+        window.isOpaque = true
+        window.hasShadow = false
+        window.backgroundColor = NSColor(calibratedRed: 0.84, green: 0.87, blue: 0.89, alpha: 1)
+        window.isReleasedWhenClosed = false
+
+        let config = WKWebViewConfiguration()
+        let hz = screen.maximumFramesPerSecond
+        config.userContentController.add(LogHandler(tag: "screen \(index) \(hz)Hz"), name: "log")
+        // Render at the screen's own refresh rate instead of WebKit's default ~60fps cap,
+        // and make sure WebGPU is on.
+        setWebKitFeature(config.preferences, key: "PreferPageRenderingUpdatesNear60FPSEnabled", enabled: false)
+        setWebKitFeature(config.preferences, key: "WebGPUEnabled", enabled: true)
+        web = WKWebView(frame: NSRect(origin: .zero, size: screen.frame.size), configuration: config)
+        web.autoresizingMask = [.width, .height]
+        web.setValue(false, forKey: "drawsBackground")
+        window.contentView = web
+        web.loadFileURL(indexURL, allowingReadAccessTo: webDir)
+        window.orderFront(nil)
+        log("screen \(index): \(Int(screen.frame.width))x\(Int(screen.frame.height)) pt, scale \(screen.backingScaleFactor), \(hz)Hz, window \(window.windowNumber)")
+    }
+
+    /// Sends the pointer, in this screen's top-left CSS coordinates, only when it changed.
+    func updatePointer(_ global: CGPoint) {
+        let f = screen.frame
+        let inside = f.contains(global)
+        let p = CGPoint(x: global.x - f.minX, y: f.maxY - global.y)
+        if inside == lastInside && (!inside || (abs(p.x - lastPointer.x) < 0.25 && abs(p.y - lastPointer.y) < 0.25)) { return }
+        lastInside = inside
+        lastPointer = p
+        web.evaluateJavaScript("window.setPointer && window.setPointer(\(p.x), \(p.y), \(inside))")
+    }
+
+    func setPaused(_ paused: Bool) {
+        web.evaluateJavaScript("window.setPaused && window.setPaused(\(paused))")
+    }
+
+    func close() {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "log")
+        window.orderOut(nil)
+        window.close()
+    }
+}
+
+final class App: NSObject, NSApplicationDelegate {
+    var walls: [Wall] = []
+    var pointerTimer: Timer?
+    var rebuildWork: DispatchWorkItem?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        rebuild()
+        // The wallpaper never gets mouse events, so poll the pointer position (needs no permission).
+        pointerTimer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            let p = NSEvent.mouseLocation
+            self?.walls.forEach { $0.updatePointer(p) }
+        }
+        RunLoop.main.add(pointerTimer!, forMode: .common)
+
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(self, selector: #selector(pause), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        nc.addObserver(self, selector: #selector(resume), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(pause), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(resume), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(scheduleRebuild), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleRebuild),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    @objc func pause() { log("pause"); walls.forEach { $0.setPaused(true) } }
+    @objc func resume() { log("resume"); walls.forEach { $0.setPaused(false) } }
+
+    @objc func scheduleRebuild() {
+        rebuildWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.rebuildIfScreensChanged() }
+        rebuildWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+    }
+
+    func rebuildIfScreensChanged() {
+        let now = NSScreen.screens.map { "\($0.frame)\($0.backingScaleFactor)\($0.maximumFramesPerSecond)" }
+        let had = walls.map { "\($0.screen.frame)\($0.screen.backingScaleFactor)\($0.screen.maximumFramesPerSecond)" }
+        if now != had { rebuild() } else { walls.forEach { $0.window.orderFront(nil) } }
+    }
+
+    func rebuild() {
+        walls.forEach { $0.close() }
+        walls = NSScreen.screens.enumerated().map { Wall(screen: $0.element, index: $0.offset) }
+        log("screens \(walls.count)")
+    }
+}
+
+guard FileManager.default.fileExists(atPath: indexURL.path) else {
+    log("missing \(indexURL.path)"); exit(1)
+}
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let delegate = App()
+app.delegate = delegate
+app.run()

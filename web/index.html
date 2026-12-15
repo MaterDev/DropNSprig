@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Checker Water</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #d6dde3; cursor: default; }
+  @media (prefers-color-scheme: dark) { html, body { background: #29221c; } }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  [data-testid="checker-water-hud"] { position: fixed; left: 8px; bottom: 8px; font: 11px ui-monospace, monospace; color: #234; background: #fffc; padding: 4px 6px; border-radius: 4px; display: none; white-space: pre; }
+</style>
+</head>
+<body data-testid="checker-water">
+<canvas data-testid="checker-water-canvas"></canvas>
+<div data-testid="checker-water-hud"></div>
+<script src="character-config.js"></script>
+<script src="characters/droplet-hero.js"></script>
+<script src="water.js"></script>
+</body>
+</html>
