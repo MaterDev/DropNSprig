@@ -52,3 +52,12 @@ also sets its position and size.
   desktop icons, each with a WKWebView. It feeds the pointer position to the page, pauses while
   screens sleep or the session is locked, and rebuilds when displays change.
 - `web/`: the page, the simulation and the shaders.
+
+## Sharing it
+
+`./package.sh 1.0` builds `dist/CheckerWater-1.0.zip`, a package anyone can install. It holds a
+universal `CheckerWater.app` (Apple silicon and Intel, ad-hoc signed, with the page inside its
+Resources), `Install.command`, `Uninstall.command` and a README. The installer puts the app in
+`~/Applications`, clears the download quarantine, and adds a login item. It logs to
+`~/Library/Logs/CheckerWater.log`. It needs macOS 26 or later for WebGPU. The app isn't notarized,
+so the recipient runs the installer from Terminal or with right-click Open. `dist/` is not committed.

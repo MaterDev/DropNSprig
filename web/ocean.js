@@ -1118,7 +1118,7 @@ async function main() {
     const nrm = M4.mul(R, M4.S(1 / sx, 1 / b.sy, 1 / sx));
     su.set(cam.vp, 0); su.set(model, 16); su.set(nrm, 32);
     su.set([...cam.pos, clock], 48);
-    su.set([...CFG.sun, CFG.plaza], 52);
+    su.set([...CFG.sun, b.present ? CFG.plaza : -1e4], 52);   // no plaza (and no foam around it) on screens without the droplet
     su.set([...cam.right, cam.tan], 56);
     su.set([...cam.up, cam.asp], 60);
     su.set([...cam.fwd, CFG.plazaTop], 64);
@@ -1137,7 +1137,7 @@ async function main() {
       depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' } });
     sp.setBindGroup(0, sceneBg);
     sp.setPipeline(skyPipe); sp.draw(3);
-    sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length);
+    if (b.present) { sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length); }
     if (b.present) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
     // Icebergs ride the swell at their centres.
     CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));

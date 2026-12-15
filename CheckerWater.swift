@@ -10,7 +10,12 @@ import Cocoa
 import WebKit
 
 let exeDir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
-let webDir = exeDir.appendingPathComponent("web")
+// Inside an app bundle the page is in Contents/Resources/web; in the source folder it sits beside the binary.
+let webDir: URL = {
+    if let r = Bundle.main.resourceURL?.appendingPathComponent("web"),
+       FileManager.default.fileExists(atPath: r.appendingPathComponent("index.html").path) { return r }
+    return exeDir.appendingPathComponent("web")
+}()
 let indexURL = webDir.appendingPathComponent("index.html")
 
 func log(_ s: String) {
