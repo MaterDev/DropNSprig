@@ -322,15 +322,22 @@ fn face(lp : vec3f) -> vec4f {
       if (o.a > 0.0) { col = o.rgb; a = 1.0; }
     }
     if (eyeA > 0.5) { col = INK; a = 1.0; }
+    if (expr > 7.5 && side > 0.0) {   // sad: a tear under one eye
+      let tq = (e - vec2f(0.35, -1.75)) / vec2f(0.32, 0.5);
+      if (length(vec2f(tq.x / max(0.35, 1.0 - max(tq.y, 0.0) * 0.6), tq.y)) < 1.0) { col = vec3f(0.72, 0.9, 1.0); a = 1.0; }
+    }
     let ck = length(vec2f((u - side * (eu + 0.33)) / 0.16, (v - (ev - 0.1)) / 0.045));
     if (ck < 1.0 && a < 0.5) { col = vec3f(1.0, 0.52, 0.66); a = 0.5 * (1.0 - ck * ck); }
   }
   // Mouths
-  if ((expr > 2.5 && expr < 3.5) || (expr > 6.5)) {               // surprised / pout: a small "o"
+  if ((expr > 2.5 && expr < 3.5) || (expr > 6.5 && expr < 7.5)) {               // surprised / pout: a small "o"
     let r = select(vec2f(0.075, 0.055), vec2f(0.045, 0.04), expr > 6.5);
     if (length(vec2f((u - select(0.0, 0.05, expr > 6.5)) / r.x, (v - mv + 0.02) / r.y)) < 1.0) { col = MOUTH; a = 1.0; }
   } else if (expr > 1.5 && expr < 2.5) {
     if (length(vec2f(u / 0.05, (v - mv) / 0.018)) < 1.0) { col = MOUTH; a = 1.0; }
+  } else if (expr > 7.5) {                                         // sad: a small frown
+    let mu = u / 0.11;
+    if (abs(mu) < 1.0 && abs(v - (mv - 0.035 + 0.035 * (1.0 - mu * mu))) < 0.011) { col = MOUTH; a = 1.0; }
   } else if (expr > 4.5 && expr < 5.5) {                           // smirk: a lopsided line
     let yy = v - mv + 0.02 - 0.12 * u;
     if (abs(u) < 0.13 && abs(yy + 0.04 * (1.0 - (u / 0.13) * (u / 0.13))) < 0.012) { col = MOUTH; a = 1.0; }
@@ -431,6 +438,51 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let dist = length(i.wp - S.cam.xyz);
   col = mix(col, HORIZON, (1.0 - exp(-dist * 0.006)) * 0.55);
   return vec4f(fogged(col, i.wp), 1.0);
+}
+`;
+
+// Pet things (food, poop) share the props shading, placed per instance.
+const WGSL_PET = WGSL_PROPS + /* wgsl */`
+@vertex fn vsInst(@location(0) p : vec3f, @location(1) n : vec3f, @location(2) c : vec3f, @location(3) st : vec2f,
+                  @location(4) i0 : vec4f, @location(5) i1 : vec4f) -> VO {
+  let cy = cos(i1.x); let sy = sin(i1.x);
+  let q = vec3f(p.x, p.y * i1.y, p.z) * i0.w;
+  let w = vec3f(cy * q.x + sy * q.z, q.y, -sy * q.x + cy * q.z) + i0.xyz;
+  let nn = vec3f(cy * n.x + sy * n.z, n.y / max(i1.y, 0.2), -sy * n.x + cy * n.z);
+  var o : VO; o.wp = w; o.pos = S.viewProj * vec4f(w, 1.0); o.n = nn; o.col = c; o.st = st; return o;
+}
+`;
+
+// Hearts and sparkles: camera-facing sprites.
+const WGSL_FX = WGSL_SCENE + /* wgsl */`
+struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1) ka : vec2f };
+@vertex fn vs(@builtin(vertex_index) vi : u32, @location(0) i0 : vec4f, @location(1) i1 : vec4f) -> VO {
+  var corners = array<vec2f, 6>(vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1), vec2f(-1,1), vec2f(1,-1), vec2f(1,1));
+  let c = corners[vi];
+  let w = i0.xyz + (S.camRight.xyz * c.x + S.camUp.xyz * c.y) * i0.w;
+  var o : VO; o.pos = S.viewProj * vec4f(w, 1.0); o.q = c; o.ka = i1.xy; return o;
+}
+@fragment fn fs(i : VO) -> @location(0) vec4f {
+  var col = vec3f(1.0); var a = 0.0;
+  // heart: (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0, with a white rim (fwidth must run outside any branch)
+  let p = vec2f(i.q.x * 1.3, i.q.y * 1.3 + 0.15);
+  let k = p.x * p.x + p.y * p.y - 1.0;
+  let f = k * k * k - p.x * p.x * p.y * p.y * p.y;
+  let e = max(fwidth(f), 1e-4);
+  if (i.ka.x < 0.5) {
+    a = clamp(0.5 - f / e * 0.5, 0.0, 1.0);
+    let rim = clamp(0.5 - (f + 0.12) / e * 0.5, 0.0, 1.0);
+    col = mix(vec3f(1.0), vec3f(1.0, 0.32, 0.5), rim);
+    col += vec3f(0.4) * smoothstep(0.5, 0.0, length(p - vec2f(-0.45, 0.45)));
+  } else {              // sparkle: a four-pointed star
+    let q = abs(i.q);
+    let s = exp(-q.x * 14.0) * exp(-q.y * 2.2) + exp(-q.y * 14.0) * exp(-q.x * 2.2);
+    a = clamp(s * (1.0 - length(i.q)) * 2.0, 0.0, 1.0);
+    col = vec3f(1.0, 0.97, 0.8);
+  }
+  a *= i.ka.y;
+  if (a < 0.01) { discard; }
+  return vec4f(col * a, a);
 }
 `;
 
@@ -595,6 +647,36 @@ function blobMesh(m) {
   return { v: new Float32Array(v), i: new Uint32Array(idx) };
 }
 
+function poopMesh() {
+  // A soft-serve swirl: three stacked rings and a curled tip.
+  const out = [], col = [0.5, 0.33, 0.21];
+  const put = (p, n) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], col[0], col[1], col[2], -1, 0);
+  const torus = (R, r, y, U = 20, V = 10) => {
+    const P = (i, j) => { const u = i / U * Math.PI * 2, v = j / V * Math.PI * 2;
+      return [[(R + r * Math.cos(v)) * Math.cos(u), y + r * Math.sin(v), (R + r * Math.cos(v)) * Math.sin(u)], [Math.cos(v) * Math.cos(u), Math.sin(v), Math.cos(v) * Math.sin(u)]]; };
+    for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) { const a = P(i, j), b2 = P(i + 1, j), c = P(i + 1, j + 1), d = P(i, j + 1); for (const q of [a, b2, c, a, c, d]) put(...q); }
+  };
+  torus(0.5, 0.24, 0.24); torus(0.34, 0.2, 0.58); torus(0.19, 0.15, 0.86);
+  const S2 = 12;   // tip: a little cone, leaning
+  for (let k = 0; k < S2; k++) {
+    const a0 = k / S2 * Math.PI * 2, a1 = (k + 1) / S2 * Math.PI * 2, r = 0.16;
+    const n0 = norm([Math.cos(a0), 0.5, Math.sin(a0)]), n1 = norm([Math.cos(a1), 0.5, Math.sin(a1)]);
+    put([Math.cos(a0) * r, 0.92, Math.sin(a0) * r], n0); put([Math.cos(a1) * r, 0.92, Math.sin(a1) * r], n1); put([0.12, 1.28, 0.02], [0.3, 1, 0]);
+  }
+  return new Float32Array(out);
+}
+function foodMesh() {
+  // A peppermint candy: a flattened sphere with eight red wedges (stripe shading in the props shader).
+  const out = [], U = 32, V = 14, fl = 0.45;
+  const P = (i, j) => { const u = i / U * Math.PI * 2, v = j / V * Math.PI - Math.PI / 2;
+    const x = Math.cos(v) * Math.cos(u), y = Math.sin(v), z = Math.cos(v) * Math.sin(u);
+    return [[x, y * fl, z], norm([x, y / (fl * fl), z]), i / U * 8]; };
+  for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) {
+    const a = P(i, j), b2 = P(i + 1, j), c = P(i + 1, j + 1), d = P(i, j + 1);
+    for (const q of [a, b2, c, a, c, d]) out.push(...q[0], ...q[1], 1, 1, 1, q[2], 0);
+  }
+  return new Float32Array(out);
+}
 function propsMesh() {
   const out = [];
   const push = (p, n, c, st) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
@@ -759,6 +841,22 @@ async function main() {
       { shaderLocation: 2, offset: 24, format: 'float32x3' }, { shaderLocation: 3, offset: 36, format: 'float32x2' }] }] },
     fragment: { module: propMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
+  const petMod = device.createShaderModule({ code: WGSL_PET });
+  const petPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: petMod, entryPoint: 'vsInst', buffers: [
+      { arrayStride: 44, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' }, { shaderLocation: 3, offset: 36, format: 'float32x2' }] },
+      { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }, { shaderLocation: 5, offset: 16, format: 'float32x4' }] }] },
+    fragment: { module: petMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
+  const fxMod = device.createShaderModule({ code: WGSL_FX });
+  const fxPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: fxMod, entryPoint: 'vs', buffers: [
+      { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }] },
+    fragment: { module: fxMod, entryPoint: 'fs', targets: [{ format: SC_FMT, blend: {
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] },
+    primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }, multisample: ms });
   const skyPipe = mk(WGSL_SKY, false, { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' });
   const oceanPipe = mk(WGSL_OCEAN, false);
   const plazaPipe = mk(WGSL_PLAZA, true, ds, 'back');
@@ -767,6 +865,12 @@ async function main() {
   const upload = (arr, usage) => { const b = device.createBuffer({ size: arr.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, arr); return b; };
   const plaza = plazaMesh(CFG.plaza, CFG.plazaTop, -4);
   const plazaV = upload(plaza.v, GPUBufferUsage.VERTEX), plazaI = upload(plaza.i, GPUBufferUsage.INDEX);
+  const poopM = poopMesh(), foodM = foodMesh();
+  const poopV = upload(poopM, GPUBufferUsage.VERTEX), foodV = upload(foodM, GPUBufferUsage.VERTEX);
+  const MAXP = 8, MAXF = 4, MAXFX = 96;
+  const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
+  const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const poopIB = mkInst(poopInst), foodIB = mkInst(foodInst), fxIB = mkInst(fxInst);
   const propM = propsMesh();
   const propV = upload(propM, GPUBufferUsage.VERTEX);
   log(`props ${propM.length / 11 / 3 | 0} triangles`);
@@ -942,6 +1046,79 @@ async function main() {
     if (b.blinkPhase !== undefined) { b.blinkPhase += dt / 0.16; b.blink = Math.abs(Math.cos(Math.min(1, b.blinkPhase) * Math.PI)); if (b.blinkPhase >= 1) { b.blinkPhase = undefined; b.blink = 1; } }
   }
   // Each animation: start() then update(dt) -> true when finished.
+  // ---------------- pet care: hunger, mood, food, poop
+  const HOUR = 3600 * 1000;
+  const pet = { hunger: 0.35, happy: 0.75, poops: [], foods: [], fx: [], nextPoop: 0, saveAt: 0 };
+  const spot = (m = 1) => [rnd(-P + m, P - m), rnd(-P + m, P - m)];
+  function addFx(kind, x, y, z, n, spread, size, rise, dur) {
+    for (let i = 0; i < n; i++) pet.fx.push({ kind, x: x + rnd(-spread, spread), y: y + rnd(-spread, spread) * 0.5, z: z + rnd(-spread, spread), size: size * rnd(0.7, 1.2), rise: rise * rnd(0.7, 1.3), dur: dur * rnd(0.8, 1.2), t0: clock + rnd(0, 0.25) });
+  }
+  function addPoop(x, z) {
+    if (pet.poops.length >= 6) return;
+    pet.poops.push({ x, z, t0: clock, clean: -1, s: rnd(0.85, 1.15), yaw: rnd(0, 6.28) });
+  }
+  function petTick(dt) {
+    const h = dt / 3600;
+    pet.hunger = clamp(pet.hunger + h / 8, 0, 1);                       // empty to starving in about 8 hours
+    pet.happy = clamp(pet.happy - h * (1 / 14 + 0.06 * pet.poops.filter((p) => p.clean < 0).length + (pet.hunger > 0.8 ? 0.15 : 0)), 0, 1);
+    if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; if (b.act && !b.air) startAct('poop'); }
+    for (const f of pet.foods) {   // food falls and bounces onto the plaza
+      if (f.landed) continue;
+      f.vy -= G * dt; f.y += f.vy * dt; f.spin += dt * 4;
+      const floor = CFG.plazaTop + 0.24 * 0.45;
+      if (f.y < floor) { f.y = floor; f.vy = -f.vy * 0.35; if (Math.abs(f.vy) < 1) { f.landed = true; f.vy = 0; } }
+    }
+    pet.foods = pet.foods.filter((f) => f.eaten < 0 || clock - f.eaten < 1.2);
+    pet.poops = pet.poops.filter((p) => p.clean < 0 || clock - p.clean < 0.5);
+    pet.fx = pet.fx.filter((f) => clock - f.t0 < f.dur);
+    if (clock > pet.saveAt) { pet.saveAt = clock + 15; savePet(); }
+  }
+  function savePet() {
+    post({ pet: { hunger: pet.hunger, happy: pet.happy, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, savedAt: Date.now() } });
+  }
+  window.petRestore = (s) => {
+    if (!s) return;
+    const hrs = clamp((Date.now() - (s.savedAt || Date.now())) / HOUR, 0, 48);
+    pet.hunger = clamp((s.hunger ?? 0.35) + hrs / 8, 0, 1);
+    pet.happy = clamp((s.happy ?? 0.75) - hrs / 14 - hrs * 0.06 * (s.poops || []).length, 0, 1);
+    pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(x, z));
+    pet.nextPoop = s.nextPoop || 0;
+    if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
+    savePet();
+  };
+  window.petFeed = () => {
+    if (!b.present || pet.foods.filter((f) => f.eaten < 0).length >= 3) return;
+    const a = rnd(0, 6.28), d = rnd(1.6, 2.8);
+    const x = clamp(b.x + Math.cos(a) * d, -P + 0.8, P - 0.8), z = clamp(b.z + Math.sin(a) * d, -P + 0.8, P - 0.8);
+    pet.foods.push({ x, y: 7, z, vy: 0, spin: rnd(0, 6), landed: false, eaten: -1 });
+    b.expr = 3; b.mouthT = 1; b.yawT = Math.atan2(x - b.x, z - b.z);
+    setTimeout(() => startAct('eat'), 500);
+  };
+  window.petPet = () => { if (b.present) startAct('petted'); };
+  window.petClean = () => {
+    const dirty = pet.poops.filter((p) => p.clean < 0);
+    if (!b.present || !dirty.length) return;
+    for (const p of dirty) { p.clean = clock; addFx(1, p.x, CFG.plazaTop + 0.25, p.z, 6, 0.35, 0.16, 0.6, 0.9); }
+    pet.happy = clamp(pet.happy + 0.08 * dirty.length, 0, 1);
+    startAct('relieved'); savePet();
+  };
+  // A click on the desktop (x, y in this view's CSS pixels): on the droplet it is a pat; elsewhere it hops to that spot on the plaza.
+  window.petGoto = (x, y) => {
+    if (!b.present || !cam.vp) return;
+    const [hx, hy] = project(b.x, b.y + 0.7 * SZ * b.sy, b.z);
+    const [ex] = project(b.x + cam.right[0] * 0.7 * SZ, b.y + 0.7 * SZ * b.sy, b.z + cam.right[2] * 0.7 * SZ);
+    const sx = (hx + 1) / 2 * innerWidth, sy = (1 - hy) / 2 * innerHeight, r = Math.abs(ex - hx) / 2 * innerWidth;
+    if (Math.hypot(x - sx, y - sy) < r * 1.1) return window.petPet();
+    const nx = x / innerWidth * 2 - 1, ny = 1 - y / innerHeight * 2;
+    const d = [0, 1, 2].map((k) => cam.fwd[k] + cam.right[k] * nx * cam.tan * cam.asp + cam.up[k] * ny * cam.tan);
+    if (d[1] > -1e-3) return;   // clicked the sky
+    const t = (CFG.plazaTop - cam.pos[1]) / d[1], m = P - 0.7;
+    b.gotoTarget = [clamp(cam.pos[0] + d[0] * t, -m, m), clamp(cam.pos[2] + d[2] * t, -m, m)];
+    addFx(1, b.gotoTarget[0], CFG.plazaTop + 0.1, b.gotoTarget[1], 3, 0.15, 0.12, 0.3, 0.6);
+    startAct('goto');
+  };
+  if (!hosted) addEventListener('click', (e) => window.petGoto(e.clientX, e.clientY));   // browser preview
+
   const LIB = {
     idle: { start(a) { a.dur = rnd(2, 5); b.expr = 0; b.mouthT = 0.3; b.yawT = faceCamera() + rnd(-0.5, 0.5); a.moodAt = rnd(0.6, 1.8); },
       update(a) {
@@ -950,6 +1127,8 @@ async function main() {
           const r = Math.random();
           b.expr = r < 0.35 ? 0 : r < 0.55 ? 1 : r < 0.66 ? 5 : r < 0.76 ? 7 : r < 0.86 ? 6 : r < 0.93 ? 4 : 0;
           b.mouthT = b.expr === 1 ? rnd(0.5, 1) : rnd(0.1, 0.5);
+          if (pet.hunger > 0.75 && Math.random() < 0.6) { b.expr = 8; b.mouthT = 0.1; }
+          else if (pet.happy < 0.3 && Math.random() < 0.5) b.expr = 7;
           a.moodAt = a.t + rnd(1.2, 3);
         }
         return a.t > a.dur; } },
@@ -983,10 +1162,57 @@ async function main() {
     curious: { start(a) { a.target = ptr.world; b.expr = 7; },
       update(a) { if (!a.target || b.air || b.crouch > 0) return false; const d = Math.hypot(a.target[0] - b.x, a.target[1] - b.z); if (d < 0.9) { b.expr = 1; b.yawT = faceCamera(); return true; } a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(...a.target); a.wait = rnd(0.05, 0.2); } return a.t > 10; } },
   };
+  const toward = (a, tx, tz, near) => {   // hop toward a spot; true once within `near`
+    if (b.air || b.crouch > 0) return false;
+    if (Math.hypot(tx - b.x, tz - b.z) < near) return true;
+    a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(tx, tz); a.wait = rnd(0.04, 0.15); }
+    return false;
+  };
+  Object.assign(LIB, {
+    goto: { start(a) { a.target = b.gotoTarget; b.expr = 0; b.mouthT = 0.5; },
+      update(a) { if (!a.target) return true; if (toward(a, a.target[0], a.target[1], 0.35)) { b.expr = 1; b.mouthT = 1; b.yawT = faceCamera(); a.done = a.done || a.t; }
+        return (a.done && a.t - a.done > 0.8) || a.t > 15; } },
+    eat: { start(a) { a.food = null; a.chew = -1; b.expr = 3; },
+      update(a) {
+        if (!a.food || a.food.eaten >= 0) {
+          const left = pet.foods.filter((f) => f.eaten < 0);
+          if (!left.length) { b.expr = 1; b.mouthT = 1; return a.chew >= 0 && a.t - a.chew > 1.6; }
+          a.food = left.sort((p, q) => Math.hypot(p.x - b.x, p.z - b.z) - Math.hypot(q.x - b.x, q.z - b.z))[0];
+        }
+        const f = a.food;
+        if (!f.landed) { b.yawT = Math.atan2(f.x - b.x, f.z - b.z); return false; }
+        if (toward(a, f.x, f.z, 0.75)) {   // chomp
+          b.yawT = Math.atan2(f.x - b.x, f.z - b.z); f.eaten = clock; a.chew = a.t;
+          pet.hunger = clamp(pet.hunger - 0.4, 0, 1); pet.happy = clamp(pet.happy + 0.1, 0, 1);
+          if (!pet.nextPoop) pet.nextPoop = Date.now() + rnd(12, 35) * 60 * 1000;   // what goes in...
+          savePet();
+        }
+        if (a.chew >= 0 && a.t - a.chew < 1.1) { b.expr = 1; b.mouthT = 0.5 + 0.5 * Math.sin((a.t - a.chew) * 22); b.syT = 1 + 0.06 * Math.sin((a.t - a.chew) * 22); }
+        return a.t > 25;
+      } },
+    petted: { start(a) { b.yawT = faceCamera(); b.expr = 1; b.mouthT = 1; a.next = 0; pet.happy = clamp(pet.happy + 0.2, 0, 1); savePet(); },
+      update(a) {
+        b.syT = 1 + 0.09 * Math.sin(a.t * 9); b.leanZ = 0.08 * Math.sin(a.t * 4.5);
+        if (a.t > a.next && a.t < 1.8) { a.next = a.t + 0.22; addFx(0, b.x, b.y + SZ * 1.1, b.z, 1, 0.35, 0.17, 1.4, 1.5); }
+        if (a.t > 2.4) { b.leanZ = 0; b.syT = 1; return true; } return false; } },
+    poop: { start(a) { b.expr = 5; b.mouthT = 0.2; b.yawT = faceCamera(); a.done = false; },
+      update(a) {
+        b.syT = a.t < 0.9 ? 1 - 0.12 * Math.sin(a.t / 0.9 * Math.PI) : 1; b.leanX = a.t < 0.9 ? 0.06 * Math.sin(a.t * 30) : 0;
+        if (!a.done && a.t > 0.9) { a.done = true; const bx = b.x - Math.sin(b.yaw) * 0.85, bz = b.z - Math.cos(b.yaw) * 0.85, m = P - 0.5;
+          addPoop(clamp(bx, -m, m), clamp(bz, -m, m)); b.expr = 1; b.mouthT = 0.6; savePet();
+          setTimeout(() => { if (b.act && b.act.name === 'poop') hop(b.x + Math.sin(b.yaw) * 1.2, b.z + Math.cos(b.yaw) * 1.2); }, 400); }
+        return a.t > 2.2; } },
+    relieved: { start(a) { b.expr = 1; b.mouthT = 1; b.yawT = faceCamera(); },
+      update(a) { if (a.t > 0.3 && a.t < 0.4 && !b.air) hop(b.x, b.z, false); return a.t > 1.6; } },
+    mope: { start(a) { a.dur = rnd(3, 6); b.expr = 8; b.mouthT = 0.1; b.yawT = faceCamera() + rnd(-0.6, 0.6); },
+      update(a) { b.syT = 0.93 + 0.02 * Math.sin(a.t * 1.6); b.leanX = 0.06; if (a.t > a.dur) { b.leanX = 0; b.syT = 1; return true; } return false; } },
+  });
   function startAct(name) { b.allowWater = name === 'swim' || name === 'travel'; b.act = { name, t: 0 }; LIB[name].start(b.act); }
   function chooseAct() {
     if (!b.present) return startAct('idle');
+    if (pet.foods.some((f) => f.eaten < 0)) return startAct('eat');
     if (night > 0.5) return startAct('nap');
+    if ((pet.hunger > 0.75 || pet.happy < 0.3) && Math.random() < 0.45) return startAct('mope');
     if ((b.nb.left || b.nb.right) && Math.random() < 0.09) return startAct('travel');
     if (b.swim) return startAct('swim');
     const r = Math.random();
@@ -1023,6 +1249,7 @@ async function main() {
   function brain(dt) {
     ptr.world = pointerOnPlaza();
     if (!b.present) return;
+    petTick(dt);
     const a = b.act; a.t += dt;
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
@@ -1031,7 +1258,7 @@ async function main() {
     }
     if (LIB[a.name].update(a, dt)) chooseAct();
   }
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB) };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, b, cam, poop: () => startAct('poop') };   // for trying animations
 
   // ---------------- glass physics (as in the pool scene)
   const beads = [], runners = [], streaks = [], pending = [];
@@ -1145,7 +1372,23 @@ async function main() {
     sp.setPipeline(propPipe); sp.setVertexBuffer(0, propV); sp.draw(propM.length / 11);
     sp.setPipeline(icePipe); sp.setVertexBuffer(0, iceV); sp.setVertexBuffer(1, iceInstBuf); sp.draw(iceM.length / 6, CFG.icebergs.length);
     sp.setPipeline(oceanPipe); sp.setIndexBuffer(oceanI, 'uint32'); sp.drawIndexed(oi.length);
+    if (b.present) {   // the pet's things
+      let n = 0;
+      for (const p of pet.poops) { if (n >= MAXP) break; const k = p.clean >= 0 ? Math.max(0, 1 - (clock - p.clean) / 0.45) : Math.min(1, (clock - p.t0) / 0.35);
+        poopInst.set([p.x, CFG.plazaTop, p.z, 0.34 * k * p.s, p.yaw, 1 + 0.06 * Math.sin(clock * 2 + p.yaw * 5), 0, 0], n++ * 8); }
+      if (n) { device.queue.writeBuffer(poopIB, 0, poopInst, 0, n * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, poopV); sp.setVertexBuffer(1, poopIB); sp.draw(poopM.length / 11, n); }
+      let m = 0;
+      for (const f of pet.foods) { if (m >= MAXF) break; const k = f.eaten >= 0 ? Math.max(0, 1 - (clock - f.eaten) / 1.1) : 1;
+        foodInst.set([f.x, f.y, f.z, 0.24 * k, f.spin, 1, 0, 0], m++ * 8); }
+      if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
+    }
     sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes);
+    if (b.present && pet.fx.length) {
+      let n = 0;
+      for (const f of pet.fx) { if (n >= MAXFX) break; const life = (clock - f.t0) / f.dur;
+        fxInst.set([f.x, f.y + f.rise * life, f.z, f.size * (life < 0.15 ? life / 0.15 : 1), f.kind, Math.min(1, (1 - life) * 2.5), 0, 0], n++ * 8); }
+      device.queue.writeBuffer(fxIB, 0, fxInst, 0, n * 8); sp.setPipeline(fxPipe); sp.setVertexBuffer(0, fxIB); sp.draw(6, n);
+    }
     sp.end();
 
     const nGlass = CFG.glass ? glassStep(dt, clock) : 0;

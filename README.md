@@ -9,8 +9,18 @@ squash-and-stretch spring, and its animation library is: idle, wander, lookAroun
 (always at night), swim (dives in and bobs on the waves), surprised (at heavy pours) and curious
 (visits a resting pointer, and watches it while it moves). Rain runs down the glass in front, and
 night inverts the frame. In a browser preview, `droplet.do('dance')` plays any animation, and
-`droplet.list` lists them. Swap the 3D model in `web/models/` and `web/config.js`. Set
+`droplet.list` lists them. `petFeed()`, `petPet()`, `petClean()` and `droplet.poop()` try the pet, and a click previews click-to-go. Swap the 3D model in `web/models/` and `web/config.js`. Set
 `scene: 'pool'` there for the flat pool scene below.
+
+## The pet
+
+A droplet icon in the menu bar shows the droplet's hunger, mood and any mess, with Feed, Pet
+and Clean Up. Feeding drops a peppermint that it hops over to eat. Some 12 to 35 minutes later
+it poops, and the mess sours its mood until you clean it up. Petting makes hearts. It gets
+hungry over about 8 hours. When it's hungry or unhappy it mopes with a sad face, or pouts. A
+click on the bare desktop of its screen sends it hopping to that spot on the plaza, and a click
+on the droplet itself pats it. Its state is saved in the app's preferences (key `pet`), and time
+away is counted when it starts again.
 
 ## The pool scene
 

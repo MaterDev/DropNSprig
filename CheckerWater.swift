@@ -128,12 +128,23 @@ final class Wall {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var walls: [Wall] = []
+    var statusItem: NSStatusItem?
+    var clickMonitor: Any?
+    var petState: [String: Any] = [:]
+    let hungerItem = NSMenuItem(title: "Hunger: …", action: nil, keyEquivalent: "")
+    let moodItem = NSMenuItem(title: "Mood: …", action: nil, keyEquivalent: "")
+    let messItem = NSMenuItem(title: "Plaza: clean", action: nil, keyEquivalent: "")
+    let cleanItem = NSMenuItem(title: "Clean Up", action: #selector(petClean), keyEquivalent: "")
     var pointerTimer: Timer?
     var rebuildWork: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        if let saved = UserDefaults.standard.string(forKey: "pet"),
+           let obj = try? JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any] { petState = obj }
+        setUpMenu()
+        setUpClicks()
         rebuild()
         // The wallpaper never gets mouse events, so poll the pointer position (needs no permission).
         pointerTimer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
@@ -175,7 +186,17 @@ final class App: NSObject, NSApplicationDelegate {
             // (Pass the real neighbours here to let it travel: see neighbor(of:side:).)
             walls[i].js("window.setNeighbors && window.setNeighbors(false, false)")
             walls[i].js("window.dropletHome && window.dropletHome(\(i == dropletAt))")
+            if i == dropletAt, let data = try? JSONSerialization.data(withJSONObject: petState),
+               let json = String(data: data, encoding: .utf8), !petState.isEmpty {
+                walls[i].js("window.petRestore && window.petRestore(\(json))")
+            }
             sendPower(to: walls[i])
+        } else if let pet = body["pet"] as? [String: Any], i == dropletAt {
+            petState = pet
+            if let data = try? JSONSerialization.data(withJSONObject: pet), let json = String(data: data, encoding: .utf8) {
+                UserDefaults.standard.set(json, forKey: "pet")
+            }
+            updateMenu()
         } else if let side = body["leave"] as? String, i == dropletAt {
             if let j = neighbor(of: i, side: side) {
                 dropletAt = j
@@ -186,6 +207,67 @@ final class App: NSObject, NSApplicationDelegate {
                 walls[i].js("window.dropletArrive && window.dropletArrive('\(side)')")
             }
         }
+    }
+
+    // ---- The pet: a menu-bar menu, and clicks on the desktop ----
+    func setUpMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Checker Water droplet")
+        let menu = NSMenu()
+        menu.delegate = self
+        for i in [hungerItem, moodItem, messItem] { i.isEnabled = false; menu.addItem(i) }
+        menu.addItem(.separator())
+        for (title, sel, sym) in [("Feed", #selector(petFeed), "fork.knife"), ("Pet", #selector(petPet), "hand.raised.fill")] {
+            let m = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            m.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
+            m.target = self; menu.addItem(m)
+        }
+        cleanItem.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        cleanItem.target = self; menu.addItem(cleanItem)
+        menu.autoenablesItems = false
+        item.menu = menu
+        statusItem = item
+        updateMenu()
+    }
+    func menuWillOpen(_ menu: NSMenu) { updateMenu() }
+    func updateMenu() {
+        let hunger = petState["hunger"] as? Double ?? 0.35
+        let happy = petState["happy"] as? Double ?? 0.75
+        let poops = (petState["poops"] as? [Any])?.count ?? 0
+        hungerItem.title = "Hunger: " + (hunger < 0.3 ? "Full" : hunger < 0.6 ? "Peckish" : hunger < 0.8 ? "Hungry" : "Starving")
+        moodItem.title = "Mood: " + (happy > 0.7 ? "Happy" : happy > 0.45 ? "Content" : happy > 0.25 ? "Grumpy" : "Sad")
+        messItem.title = poops == 0 ? "Plaza: clean" : "Plaza: \(poops) mess\(poops == 1 ? "" : "es")"
+        cleanItem.isEnabled = poops > 0
+    }
+    func toDroplet(_ code: String) { if dropletAt < walls.count { walls[dropletAt].js(code) } }
+    @objc func petFeed() { toDroplet("window.petFeed && window.petFeed()") }
+    @objc func petPet() { toDroplet("window.petPet && window.petPet()") }
+    @objc func petClean() { toDroplet("window.petClean && window.petClean()") }
+
+    /// A click on the bare desktop of the droplet's screen sends it there. Clicks on windows, the Dock
+    /// or the menu bar are left alone. (A global mouse monitor needs no special permission.)
+    func setUpClicks() {
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            guard let self = self else { return }
+            let p = NSEvent.mouseLocation
+            guard self.dropletAt < self.walls.count, self.isDesktop(at: p) else { return }
+            let f = self.walls[self.dropletAt].screen.frame
+            guard f.contains(p) else { return }
+            self.toDroplet("window.petGoto && window.petGoto(\(p.x - f.minX), \(f.maxY - p.y))")
+        }
+    }
+    func isDesktop(at p: NSPoint) -> Bool {
+        guard let primary = NSScreen.screens.first else { return false }
+        let cg = CGPoint(x: p.x, y: primary.frame.maxY - p.y)   // window bounds use a top-left origin
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list {
+            guard let layer = w[kCGWindowLayer as String] as? Int, layer >= 0,
+                  let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.01,
+                  let bd = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
+            if r.contains(cg) { return false }
+        }
+        return true
     }
 
     // ---- Power: hidden screens stop; Low Power Mode or heat halves the work ----
