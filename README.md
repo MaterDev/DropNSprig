@@ -1,5 +1,19 @@
 # Checker Water
 
+**Default scene: the 3D ocean** (`web/ocean.js`). A checker plaza floats in a GPU ocean of 48 Gerstner
+waves. Their amplitudes are equal-slope across wavelengths from 70 m to 0.6 m, and their speeds
+follow deep-water dispersion, ω² = gk. The shading uses Schlick Fresnel sky reflection,
+subsurface-lit crests, sun glitter, foam where the waves fold (the Jacobian) and along the plaza,
+and distance fog. A jelly droplet lives on the plaza. It moves by ballistic hops with a
+squash-and-stretch spring, and its animation library is: idle, wander, lookAround, dance, spin, nap
+(always at night), swim (dives in and bobs on the waves), surprised (at heavy pours) and curious
+(visits a resting pointer, and watches it while it moves). Rain runs down the glass in front, and
+night inverts the frame. In a browser preview, `droplet.do('dance')` plays any animation, and
+`droplet.list` lists them. Swap the 3D model in `web/models/` and `web/config.js`. Set
+`scene: 'pool'` there for the flat pool scene below.
+
+## The pool scene
+
 A live macOS wallpaper: honey-thick water on a soft checker floor, under a pane of glass with rain
 running down it, and a little droplet character floating middle-left. Everything that moves is
 simulated, and it renders live with WebGPU at each screen's own refresh rate, so there is no video

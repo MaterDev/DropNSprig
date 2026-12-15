@@ -6,6 +6,7 @@
 
 (() => {
 const q = new URLSearchParams(location.search);
+if ((q.get('scene') || (window.WALLPAPER && window.WALLPAPER.scene) || 'ocean') !== 'pool') return;   // the 3D ocean scene is in ocean.js
 const hudEl = document.querySelector('[data-testid="checker-water-hud"]');
 const DEBUG = q.has('debug');
 if (DEBUG) hudEl.style.display = 'block';
