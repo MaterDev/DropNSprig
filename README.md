@@ -14,7 +14,9 @@ night inverts the frame. In a browser preview, `droplet.do('dance')` plays any a
 
 ## The pet
 
-A droplet icon in the menu bar shows the droplet's hunger, mood and any mess, with Feed, Pet
+A small frosted panel on the middle left of the droplet's screen holds Feed, Pet and Clean Up,
+with dots for food and mood. When the pointer is over it, it opens out to show meters and words.
+A droplet icon in the menu bar also shows the droplet's hunger, mood and any mess, with Feed, Pet
 and Clean Up. Feeding drops a peppermint that it hops over to eat. Some 12 to 35 minutes later
 it poops, and the mess sours its mood until you clean it up. Petting makes hearts. It gets
 hungry over about 8 hours. When it's hungry or unhappy it mopes with a sad face, or pouts. A

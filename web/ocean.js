@@ -931,6 +931,8 @@ async function main() {
   let resizeTimer;
   addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
 
+  // Screen saver mode: no pointer, a slowly drifting camera, and the droplet runs its own routine.
+  const SAVER = q.get('saver') === '1' || !!window.__SAVER || !!(window.WALLPAPER && window.WALLPAPER.saver);
   // ---------------- host hooks
   const ptr = { x: innerWidth / 2, y: innerHeight / 2, inside: false, movedAt: -99, world: null };
   window.setPointer = (x, y, inside) => {
@@ -951,14 +953,20 @@ async function main() {
 
   // ---------------- camera
   const cam = { pos: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tan: 0, asp: 1, vp: null };
-  let parX = 0, parY = 0;
+  let parX = 0, parY = 0, saverCam = null;
   function updateCamera(t, dt) {
     const px = ptr.inside ? ptr.x / innerWidth - 0.5 : 0, py = ptr.inside ? ptr.y / innerHeight - 0.5 : 0;
     parX += (px - parX) * (1 - Math.exp(-dt * 1.5)); parY += (py - parY) * (1 - Math.exp(-dt * 1.5));
-    const yaw = -0.32 + 0.1 * Math.sin(t * 0.021) + parX * 0.05;
-    const T = CFG.camTarget;
-    const h = CFG.camHeight + parY * 0.4;
-    cam.pos = [T[0] + Math.sin(yaw) * CFG.camRadius, h, T[2] + Math.cos(yaw) * CFG.camRadius];
+    let yaw = -0.32 + 0.1 * Math.sin(t * 0.021) + parX * 0.05, T = CFG.camTarget, h = CFG.camHeight + parY * 0.4, rad = CFG.camRadius;
+    if (SAVER) {   // a slow drift around the plaza that keeps the droplet in view
+      yaw = -0.3 + 0.75 * Math.sin(t * 0.017) + 0.2 * Math.sin(t * 0.041 + 1);
+      rad = 14 + 3.5 * Math.sin(t * 0.023 + 2);
+      h = 4.6 + 1.6 * Math.sin(t * 0.031 + 0.5);
+      if (!saverCam) saverCam = [b.x, b.z];
+      saverCam[0] += (b.x - saverCam[0]) * (1 - Math.exp(-dt * 0.4)); saverCam[1] += (b.z - saverCam[1]) * (1 - Math.exp(-dt * 0.4));
+      T = [CFG.camTarget[0] * 0.5 + saverCam[0] * 0.5, CFG.camTarget[1], CFG.camTarget[2] * 0.5 + saverCam[1] * 0.5];
+    }
+    cam.pos = [T[0] + Math.sin(yaw) * rad, h, T[2] + Math.cos(yaw) * rad];
     const at = [T[0], T[1], T[2]];
     cam.asp = innerWidth / innerHeight;
     const fov = CFG.fovY * Math.PI / 180;
@@ -1095,6 +1103,19 @@ async function main() {
     setTimeout(() => startAct('eat'), 500);
   };
   window.petPet = () => { if (b.present) startAct('petted'); };
+  // The saver's routine: every so often it is fed, petted, or poops and is cleaned up after.
+  let autoAt = 8, cleanAt = 0;
+  function saverTick() {
+    pet.hunger = 0.3; pet.happy = 0.85;   // it never mopes in the saver
+    if (cleanAt && clock > cleanAt) { cleanAt = 0; window.petClean(); }
+    if (clock < autoAt || b.air || (b.act && ['eat', 'petted', 'poop', 'relieved', 'goto'].includes(b.act.name))) return;
+    autoAt = clock + rnd(14, 26);
+    const r = Math.random();
+    if (r < 0.32) window.petFeed();
+    else if (r < 0.58) window.petPet();
+    else if (r < 0.75 && !pet.poops.length) { startAct('poop'); cleanAt = clock + rnd(6, 10); }
+    else { b.gotoTarget = spot(1.2); startAct('goto'); }
+  }
   window.petClean = () => {
     const dirty = pet.poops.filter((p) => p.clean < 0);
     if (!b.present || !dirty.length) return;
@@ -1102,9 +1123,106 @@ async function main() {
     pet.happy = clamp(pet.happy + 0.08 * dirty.length, 0, 1);
     startAct('relieved'); savePet();
   };
+  // ---- The on-screen pet panel (bottom left of the droplet's screen). The wallpaper gets no mouse
+  // events, so the host forwards desktop clicks to petGoto, which checks the panel first.
+  const panel = document.createElement('div');
+  panel.dataset.testid = 'pet-panel';
+  panel.innerHTML = `
+    <style>
+      [data-testid=pet-panel] { position: fixed; left: 22px; top: 50%; transform: translateY(-50%);
+        display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 26px;
+        font: 600 12px/1.2 -apple-system, system-ui, sans-serif; color: #1f3d55;
+        background: rgba(235, 246, 255, 0.38); backdrop-filter: blur(16px) saturate(1.4);
+        -webkit-backdrop-filter: blur(16px) saturate(1.4);
+        border: 1px solid rgba(255, 255, 255, 0.55);
+        box-shadow: 0 8px 28px rgba(25, 65, 105, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+        user-select: none; transition: opacity .6s, background .3s, padding .3s; }
+      [data-testid=pet-panel].open { background: rgba(240, 249, 255, 0.62); padding: 12px 16px 12px 10px; }
+      [data-testid=pet-panel].night { filter: invert(1) hue-rotate(180deg); }
+      [data-testid=pet-panel].hidden { opacity: 0; }
+      .pp-row { display: flex; align-items: center; gap: 0; transition: gap .3s; }
+      .open .pp-row { gap: 10px; }
+      .pp-more { max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; transition: max-width .35s ease, opacity .25s; }
+      .open .pp-more { max-width: 170px; opacity: 1; }
+      .pp-stat .pp-ic { width: 34px; display: grid; place-items: center; }
+      .pp-dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(255,255,255,.55); transition: background .8s; }
+      .pp-stat .pp-more { display: grid; gap: 4px; }
+      .pp-name { font-size: 11px; opacity: .8; } .pp-word { font-weight: 700; }
+      .pp-bar { width: 120px; height: 6px; border-radius: 4px; background: rgba(31, 61, 85, 0.14); overflow: hidden; }
+      .pp-fill { height: 100%; border-radius: 4px; transition: width .8s, background .8s; }
+      .pp-sep { height: 1px; margin: 2px 4px; background: rgba(31, 61, 85, 0.12); }
+      .pp-btn { position: relative; width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center;
+        background: rgba(255, 255, 255, 0.7); box-shadow: 0 2px 6px rgba(25, 65, 105, 0.16); transition: transform .12s, background .2s, opacity .2s; }
+      .pp-btn svg { width: 19px; height: 19px; }
+      .pp-act.hover .pp-btn { background: #fff; transform: scale(1.08); }
+      .pp-act.press .pp-btn { transform: scale(0.86); }
+      .pp-act.off { opacity: 0.45; }
+      .pp-badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; border-radius: 8px; padding: 0 4px;
+        background: #e2475c; color: #fff; font-size: 10px; display: grid; place-items: center; }
+      .pp-badge:empty { display: none; }
+    </style>
+    <div class="pp-row pp-stat"><span class="pp-ic"><span class="pp-dot" data-testid="pet-panel-food-dot"></span></span>
+      <span class="pp-more"><span><span class="pp-name">Food</span> · <span class="pp-word" data-testid="pet-panel-food-word"></span></span>
+        <span class="pp-bar"><span class="pp-fill" style="display:block" data-testid="pet-panel-food"></span></span></span></div>
+    <div class="pp-row pp-stat"><span class="pp-ic"><span class="pp-dot" data-testid="pet-panel-mood-dot"></span></span>
+      <span class="pp-more"><span><span class="pp-name">Mood</span> · <span class="pp-word" data-testid="pet-panel-mood-word"></span></span>
+        <span class="pp-bar"><span class="pp-fill" style="display:block" data-testid="pet-panel-mood"></span></span></span></div>
+    <div class="pp-sep"></div>
+    <div class="pp-row pp-act" data-action="feed" data-testid="pet-panel-feed">
+      <span class="pp-btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#fff" stroke="#c8202c" stroke-width="1.5"/>
+        <path d="M12 12 L12 3 A9 9 0 0 1 18.4 5.6 Z M12 12 L21 12 A9 9 0 0 1 18.4 18.4 Z M12 12 L12 21 A9 9 0 0 1 5.6 18.4 Z M12 12 L3 12 A9 9 0 0 1 5.6 5.6 Z" fill="#d9232f"/></svg></span>
+      <span class="pp-more">Feed</span></div>
+    <div class="pp-row pp-act" data-action="pet" data-testid="pet-panel-pet">
+      <span class="pp-btn"><svg viewBox="0 0 24 24"><path d="M12 20.5 C5 15.5 2.5 12 2.5 8.6 A4.6 4.6 0 0 1 12 6.4 A4.6 4.6 0 0 1 21.5 8.6 C21.5 12 19 15.5 12 20.5 Z" fill="#ff5277"/></svg></span>
+      <span class="pp-more">Pet</span></div>
+    <div class="pp-row pp-act" data-action="clean" data-testid="pet-panel-clean">
+      <span class="pp-btn"><svg viewBox="0 0 24 24"><path d="M12 2 L13.6 9.4 L21 11 L13.6 12.6 L12 20 L10.4 12.6 L3 11 L10.4 9.4 Z" fill="#f2b632"/>
+        <path d="M19 15 L19.7 17.3 L22 18 L19.7 18.7 L19 21 L18.3 18.7 L16 18 L18.3 17.3 Z" fill="#7cc4f0"/></svg>
+        <span class="pp-badge" data-testid="pet-panel-clean-count"></span></span>
+      <span class="pp-more" data-testid="pet-panel-clean-label">Clean up</span></div>`;
+  if (!SAVER) document.body.appendChild(panel);
+  const pfFood = panel.querySelector('[data-testid=pet-panel-food]'), pfMood = panel.querySelector('[data-testid=pet-panel-mood]');
+  const pfBadge = panel.querySelector('[data-testid=pet-panel-clean-count]'), pfClean = panel.querySelector('[data-action=clean]');
+  const q1 = (t) => panel.querySelector(`[data-testid=${t}]`);
+  const pfFoodDot = q1('pet-panel-food-dot'), pfMoodDot = q1('pet-panel-mood-dot'), pfFoodWord = q1('pet-panel-food-word'), pfMoodWord = q1('pet-panel-mood-word'), pfCleanLabel = q1('pet-panel-clean-label');
+  let openUntil = 0;
+  const barCol = (v) => v > 0.6 ? '#46b980' : v > 0.3 ? '#f0b43c' : '#e2475c';
+  let panelAt = 0;
+  function panelTick() {
+    if (clock < panelAt) return; panelAt = clock + 0.08;
+    panel.classList.toggle('hidden', !b.present);
+    panel.classList.toggle('night', night > 0.5);
+    const food = 1 - pet.hunger, mood = pet.happy, n = pet.poops.filter((p) => p.clean < 0).length;
+    pfFood.style.width = (food * 100).toFixed(0) + '%'; pfFood.style.background = barCol(food);
+    pfMood.style.width = (mood * 100).toFixed(0) + '%'; pfMood.style.background = barCol(mood);
+    pfBadge.textContent = n ? String(n) : ''; pfClean.classList.toggle('off', !n);
+    pfFoodDot.style.background = barCol(food); pfMoodDot.style.background = barCol(mood);
+    pfFoodWord.textContent = pet.hunger < 0.3 ? 'Full' : pet.hunger < 0.6 ? 'Peckish' : pet.hunger < 0.8 ? 'Hungry' : 'Starving';
+    pfMoodWord.textContent = mood > 0.7 ? 'Happy' : mood > 0.45 ? 'Content' : mood > 0.25 ? 'Grumpy' : 'Sad';
+    pfCleanLabel.textContent = n ? `Clean up (${n})` : 'All clean';
+    // Opens while the pointer is over it (or near), and closes a moment after it leaves.
+    const r = panel.getBoundingClientRect();
+    if (ptr.inside && ptr.x > r.left - 16 && ptr.x < r.right + 16 && ptr.y > r.top - 16 && ptr.y < r.bottom + 16) openUntil = clock + 0.8;
+    panel.classList.toggle('open', clock < openUntil);
+    const over = ptr.inside ? document.elementFromPoint(ptr.x, ptr.y)?.closest('[data-action]') : null;   // hover, from the polled pointer
+    panel.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('hover', el === over));
+  }
+  function panelClick(x, y) {
+    if (SAVER || !panel.isConnected) return false;
+    const el = document.elementFromPoint(x, y);
+    if (!el || !panel.contains(el)) return false;
+    const btn = el.closest('[data-action]');
+    if (btn) {
+      btn.classList.add('press'); setTimeout(() => btn.classList.remove('press'), 140);
+      ({ feed: window.petFeed, pet: window.petPet, clean: window.petClean })[btn.dataset.action]();
+    }
+    return true;   // a click anywhere on the panel never sends the droplet off
+  }
+
   // A click on the desktop (x, y in this view's CSS pixels): on the droplet it is a pat; elsewhere it hops to that spot on the plaza.
   window.petGoto = (x, y) => {
     if (!b.present || !cam.vp) return;
+    if (panelClick(x, y)) return;
     const [hx, hy] = project(b.x, b.y + 0.7 * SZ * b.sy, b.z);
     const [ex] = project(b.x + cam.right[0] * 0.7 * SZ, b.y + 0.7 * SZ * b.sy, b.z + cam.right[2] * 0.7 * SZ);
     const sx = (hx + 1) / 2 * innerWidth, sy = (1 - hy) / 2 * innerHeight, r = Math.abs(ex - hx) / 2 * innerWidth;
@@ -1249,7 +1367,9 @@ async function main() {
   function brain(dt) {
     ptr.world = pointerOnPlaza();
     if (!b.present) return;
+    if (SAVER) saverTick();
     petTick(dt);
+    panelTick();
     const a = b.act; a.t += dt;
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
@@ -1258,7 +1378,7 @@ async function main() {
     }
     if (LIB[a.name].update(a, dt)) chooseAct();
   }
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, b, cam, poop: () => startAct('poop') };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, poop: () => startAct('poop') };   // for trying animations
 
   // ---------------- glass physics (as in the pool scene)
   const beads = [], runners = [], streaks = [], pending = [];
