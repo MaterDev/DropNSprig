@@ -1176,6 +1176,52 @@ function meshKit() {
   };
   return kit;
 }
+// The guard shield is held on the left fist, its face out along the forearm, on a sprung hinge (sw).
+const SHIELD = { grip: 0.33, rim: 0.215, gap: 0.015 };
+function shieldLocal(p, r, sw) {
+  return M4.mul(M4.T(-0.275, 0.44, 0), M4.mul(M4.RZ(-r), M4.mul(M4.RX(-p), M4.mul(M4.T(0, -SHIELD.grip, 0), M4.mul(M4.RX(sw), M4.RX(Math.PI))))));
+}
+// How deep the shield sinks into the helper's body, helmet or shoulder plates (metres; negative means clear).
+const SHIELD_PTS = (() => { const o = []; for (let i = 0; i < 14; i++) for (const rr of [0.11, SHIELD.rim]) for (const y of [-0.03, 0.025]) { const a = i / 14 * Math.PI * 2; o.push([Math.cos(a) * rr, y, Math.sin(a) * rr]); } return o; })();
+const BODY_PROF = [[0, 0.1], [0.15, 0.1], [0.23, 0.15], [0.27, 0.26], [0.275, 0.33], [0.26, 0.43], [0.2, 0.52], [0.1, 0.56], [0, 0.565]];
+function shieldPen(p, r, sw, headYaw, headPitch, armor) {
+  const M = shieldLocal(p, r, sw), g = SHIELD.gap, R = SHIELD.rim * armor + 0.03 + g; let worst = -1;
+  {  // broad phase: the shield's bounding sphere against each shape's; if all are apart, it is clear by at least that much
+    const cx = M[12], cy0 = M[13], cz = M[14];
+    const dB = Math.max(Math.hypot(cx, cz) - 0.28, cy0 - 0.57, 0.1 - cy0) - R;
+    const dH = Math.hypot(cx, cy0 - 0.79, cz) - 0.3 - R;
+    const dP = Math.hypot(cx + 0.26, cy0 - 0.5, cz) - 0.15 - R;
+    const clear = Math.min(dB, dH, dP); if (clear > 0) return -clear;
+  }
+  const cy = Math.cos(headYaw), sy = Math.sin(headYaw), cp = Math.cos(headPitch), sp = Math.sin(headPitch);
+  const hx0 = 1 / (0.27 + g), hy0 = 1 / (0.24 + g), hz0 = 1 / (0.25 + g), pr = 0.14 * armor + g, py = 0.1 * armor + g, usePad = armor > 0.05;
+  for (let n = 0; n < SHIELD_PTS.length; n++) {
+    const v = SHIELD_PTS[n], vx = v[0] * armor, vy = v[1] * armor, vz = v[2] * armor;   // it shrinks as it folds away
+    const qx = M[0] * vx + M[4] * vy + M[8] * vz + M[12], qy = M[1] * vx + M[5] * vy + M[9] * vz + M[13], qz = M[2] * vx + M[6] * vy + M[10] * vz + M[14];
+    if (qy >= 0.1 && qy <= 0.565) for (let k = 0; k < BODY_PROF.length - 1; k++) { const r0 = BODY_PROF[k][0], y0 = BODY_PROF[k][1], r1 = BODY_PROF[k + 1][0], y1 = BODY_PROF[k + 1][1];
+      if (qy >= y0 && qy <= y1 && y1 > y0) { const d = r0 + (r1 - r0) * (qy - y0) / (y1 - y0) + g - Math.sqrt(qx * qx + qz * qz); if (d > worst) worst = d; break; } }
+    // into the head's frame: undo the neck's yaw, then its pitch
+    const hy = qy - 0.56, x1 = cy * qx - sy * qz, z1 = sy * qx + cy * qz, y2 = cp * hy + sp * z1, z2 = -sp * hy + cp * z1;
+    const dh = (1 - Math.sqrt((x1 * hx0) ** 2 + ((y2 - 0.23) * hy0) ** 2 + (z2 * hz0) ** 2)) * 0.24; if (dh > worst) worst = dh;
+    if (usePad) { const dp = (1 - Math.sqrt(((qx + 0.26) / pr) ** 2 + ((qy - 0.5) / py) ** 2 + (qz / pr) ** 2)) * py; if (dp > worst) worst = dp; }
+  }
+  return worst;
+}
+// Move the arm the shortest way out of contact: step down the penetration gradient over pitch and roll,
+// then let the hinge give if that is not enough. Returns the remaining depth (<= 0 when clear).
+function shieldResolve(arm, h, armor) {
+  const f = (p, r, sw) => shieldPen(p, r, sw, h.yaw, h.pitch, armor), e = 0.04;
+  arm.p = Math.min(arm.p, 1.85 + (1 - armor) * 1.2);   // joint limit: a full-size shield can't be lifted over the helmet
+  let pen = f(arm.p, arm.r, h.sw);
+  for (let k = 0; k < 14 && pen > 0; k++) {
+    const gp = f(arm.p + e, arm.r, h.sw) - f(arm.p - e, arm.r, h.sw), gr = f(arm.p, arm.r + e, h.sw) - f(arm.p, arm.r - e, h.sw), gl = Math.hypot(gp, gr);
+    const st = Math.min(0.15, pen * 2.5 + 0.02);
+    if (gl < 1e-6) arm.r += st; else { arm.p -= gp / gl * st; arm.r -= gr / gl * st; }
+    pen = f(arm.p, arm.r, h.sw);
+  }
+  for (let k = 0; k < 8 && pen > 0; k++) { h.sw *= 0.6; pen = f(arm.p, arm.r, h.sw); }
+  return pen;
+}
 // The robot helper, in parts, coloured by a style from styles.js. Units are metres; it faces +z.
 // body: hover base to shoulders (pivot on the ground); head: pivot at the neck; eye: one eye at its centre;
 // arm: pivot at the shoulder, hanging down.
@@ -2432,7 +2478,7 @@ async function main() {
   const bot = { on: false, x: 1.8, z: 1.6, y: CFG.plazaTop + 0.22, vx: 0, vz: 0, tx: null, tz: null, goSpeed: 2, yaw: -0.5, yawT: -0.5,
     pitch: 0, bow: 0, roll: 0, spin: 0, headYaw: 0, headPitch: 0, headPitchT: 0, headScan: null, look: null,
     arms: [{ p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }, { p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }],
-    armor: 0, armorT: 0, eye: { sx: 1, sy: 1, sxT: 1, syT: 1 }, blink: 1, blinkAt: 3, hoverH: 0.22, hoverT: 0.22, carry: null, act: { name: 'hover', t: 0 },
+    armor: 0, armorT: 0, shieldSw: 0, shieldSwV: 0, pvx: 0, pvz: 0, eye: { sx: 1, sy: 1, sxT: 1, syT: 1 }, blink: 1, blinkAt: 3, hoverH: 0.22, hoverT: 0.22, carry: null, act: { name: 'hover', t: 0 },
     battery: 1, lastPet: -99, lastBattle: -150, lastGame: -60, wokeDay: '', recoil: 0, near: 1.1, close: false, thinkAt: 0, wasOn: false };
   function botGo(tx, tz, speed = 2) { bot.tx = tx; bot.tz = tz; bot.goSpeed = speed; return Math.hypot(tx - bot.x, tz - bot.z) < 0.2; }
   function restPose() {
@@ -2457,7 +2503,7 @@ async function main() {
   // Walk a list of waypoints in guard mode: go, stop, sweep the head across the dark, go on.
   function patrolStep(a, speed, pause, dt) {
     bot.armorT = 1; bot.eye.sxT = 1.2; bot.eye.syT = 0.6; bot.hoverT = 0.3;
-    for (const m of bot.arms) { m.pT = 0.25; m.rT = 0.1; } bot.arms[1].pT = 1.15;   // shield up
+    for (const m of bot.arms) { m.pT = 0.25; m.rT = 0.1; } bot.arms[1].pT = 1.3; bot.arms[1].rT = 0.22;   // shield up, held clear of the body
     if (a.i >= a.spots.length) return true;
     if (a.wait > 0) { a.wait -= dt; bot.headScan = 1.1 * Math.sin((a.t - a.t1) * 1.3); bot.look = a.face; return false; }
     bot.headScan = 0.25 * Math.sin(a.t * 2); bot.look = null;
@@ -2721,6 +2767,19 @@ async function main() {
       addFx2({ kind: 7, x: bot.x, y: bot.y + 0.6 * BS, z: bot.z, size: 1.0, dur: 0.4, v: 1 }); addFx(1, bot.x, bot.y + 0.7 * BS, bot.z, 8, 0.35, 0.09, 0.5, 0.7); beep(0.2);
     }
     bot.armor += (bot.armorT - bot.armor) * ease1(5, dt);
+    if (bot.armor > 0.01 && dt > 0) {
+      // The shield hangs on a sprung hinge: speeding up swings it back, stopping swings it forward, then it settles.
+      const ax = (bot.vx - bot.pvx) / dt, az = (bot.vz - bot.pvz) / dt, fwd = ax * Math.sin(bot.yaw) + az * Math.cos(bot.yaw);
+      const ddt = Math.min(dt, 1 / 30);
+      bot.shieldSwV += (-fwd * 0.35 - 70 * bot.shieldSw - 7 * bot.shieldSwV) * ddt;
+      bot.shieldSw = clamp(bot.shieldSw + bot.shieldSwV * ddt, -0.45, 0.45);
+      // Contact: if the pose would put the shield into the body, helmet or plates, the arm is pushed outward
+      // (and, failing that, the shield hinge gives) until it rests against them instead of passing through.
+      const h = { yaw: bot.headYaw, pitch: bot.headPitch, sw: bot.shieldSw };
+      shieldResolve(bot.arms[1], h, bot.armor);
+      if (h.sw !== bot.shieldSw) { bot.shieldSw = h.sw; bot.shieldSwV = 0; }
+    } else { bot.shieldSw = bot.shieldSwV = 0; }
+    bot.pvx = bot.vx; bot.pvz = bot.vz;
     const E = bot.eye; E.sx += (E.sxT - E.sx) * ease1(10, dt); E.sy += (E.syT - E.sy) * ease1(10, dt);
     if (clock > bot.blinkAt) { bot.blinkT0 = clock; bot.blinkAt = clock + rnd(2.5, 6); }
     bot.blink = bot.blinkT0 && clock - bot.blinkT0 < 0.14 ? 0.1 : 1;
@@ -2741,7 +2800,7 @@ async function main() {
       out.push(['arm', M4.mul(base, M4.mul(M4.T(0.275, 0.44, 0), M4.mul(M4.RZ(bot.arms[0].r), M4.RX(-bot.arms[0].p))))]);
       const armL = M4.mul(base, M4.mul(M4.T(-0.275, 0.44, 0), M4.mul(M4.RZ(-bot.arms[1].r), M4.RX(-bot.arms[1].p))));
       out.push(['arm', armL]);
-      if (bot.armor > 0.001) out.push(['shield', M4.mul(armL, M4.mul(M4.T(0, -0.25, 0.03), M4.S(bot.armor, bot.armor, bot.armor)))]);
+      if (bot.armor > 0.001) out.push(['shield', M4.mul(base, M4.mul(shieldLocal(bot.arms[1].p, bot.arms[1].r, bot.shieldSw), M4.S(bot.armor, bot.armor, bot.armor)))]);
       if (bot.carry) out.push(['mint', M4.mul(base, M4.mul(M4.T(0, 0.3, 0.36), M4.mul(M4.RX(1.3), M4.S(0.15, 0.15, 0.15))))]);
     }
     if (toss) {   // a battery on its way to Sprig, tumbling

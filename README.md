@@ -81,7 +81,9 @@ grass with its eyes off; the droplet notices, hops over, and lobs it a little ba
 it awake, and Sprig thanks it with a spin, beeps and hearts before going to charge.
 
 **Defence mode.** On patrol and on guard Sprig transforms: its elf hat folds away under a helmet
-with a crest, an amber visor bar lights up, shoulder plates and a round shield come out. By day it
+with a crest, an amber visor bar lights up, shoulder plates and a round shield come out. The shield is solid: it swings on its grip as Sprig
+speeds up and stops, and if a pose would push it into Sprig's body, helmet or plates, the arm gives
+way and rests against them instead. By day it
 patrols a loop round the plaza's edge, stopping to scan at each corner. At night it walks a loop
 round the nest while the droplet sleeps, or round the droplet while it is up, with a searchlight
 that sweeps the grass where it looks.
