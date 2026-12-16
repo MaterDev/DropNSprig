@@ -137,7 +137,7 @@ fn skyQ(d0 : vec3f, clouds : bool) -> vec3f {
   // The moon: a sphere lit from the side by its phase, with seas and a faint earthshine.
   if (S.orbs.x > 0.0) {
     let m = S.moonD.xyz;
-    let R = 0.036;
+    let R = 0.017;
     let rt = normalize(cross(m, vec3f(0.0, 1.0, 0.0))); let up = cross(rt, m);
     let off = d - m * dot(d, m);
     let uv = vec2f(dot(off, rt), dot(off, up)) / R;
@@ -1286,13 +1286,14 @@ async function main() {
     const h = skyHour();
     const t = (h - sky.rise) / (sky.set - sky.rise);
     sky.sunT = t;
-    sky.sun = dirAt(-14 + 70 * clamp(t, -0.4, 1.4), 6.6 * Math.sin(Math.PI * clamp(t, -0.5, 1.5)));
+    sky.sun = dirAt(-14 + 70 * clamp(t, -0.4, 1.4), (() => { const e = Math.sin(Math.PI * clamp(t, -0.5, 1.5)); return 6.9 * Math.sign(e) * Math.pow(Math.abs(e), 0.4); })());   // climbs quickly, then stays high across the view
     sky.sunUp = t > -0.1 && t < 1.1 ? 1 : 0;
     // The moon is up from a little after sunset until a little before dawn.
     const mr = sky.set + 0.75, ms = sky.rise + 24 - 0.75;
     const tm = (((h - mr) % 24) + 24) % 24 / (ms - mr);
     sky.moonUp = tm < 1.08 ? clamp(Math.min(tm + 0.08, 1.08 - tm) * 12, 0, 1) : 0;
-    sky.moon = dirAt(-8 + 60 * Math.min(tm, 1.1), 6.2 * Math.sin(Math.PI * Math.min(tm, 1.1)));
+    // It keeps to the top right corner, drifting a little through the night, and fades in and out there.
+    sky.moon = dirAt(38 + 12 * Math.min(tm, 1.1), 6.3 + 0.5 * Math.sin(Math.PI * Math.min(tm, 1.1)));
     sky.phase = ((Date.now() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5 / 29.530588853 % 1 + 1) % 1;
     if (q.has('phase')) sky.phase = +q.get('phase');
     // The light falls from the sun by day and from the moon at night.
@@ -1307,7 +1308,7 @@ async function main() {
   // Which of them (if any) sits under a point on the screen, in CSS pixels.
   function orbAt(x, y) {
     if (!cam.vp) return null;
-    for (const [name, dir, up, ang] of [['sun', sky.sun, sky.sunUp && sky.sun[1] > -0.01, 0.03], ['moon', sky.moon, sky.moonUp > 0.3 && sky.moon[1] > -0.01, 0.036]]) {
+    for (const [name, dir, up, ang] of [['sun', sky.sun, sky.sunUp && sky.sun[1] > -0.01, 0.03], ['moon', sky.moon, sky.moonUp > 0.3 && sky.moon[1] > -0.01, 0.017]]) {
       if (!up) continue;
       const far = (k) => cam.pos[k] + dir[k] * 1000;
       const w = cam.vp[3] * far(0) + cam.vp[7] * far(1) + cam.vp[11] * far(2) + cam.vp[15];
