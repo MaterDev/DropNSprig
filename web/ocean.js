@@ -95,6 +95,9 @@ struct Scene {
   deepC    : vec4f,   // water body rgb, scariness
   scatC    : vec4f,   // water crest glow rgb, lightning flash
   bolt     : vec4f,   // lightning bolt azimuth, seed, strength; dreaminess
+  sunD     : vec4f,   // the sun's disc: direction, how much is above the horizon
+  moonD    : vec4f,   // the moon's disc: direction, phase (0 new, 0.5 full)
+  orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, unused
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -120,7 +123,41 @@ fn skyQ(d0 : vec3f, clouds : bool) -> vec3f {
   var c = mix(S.hor.xyz, S.zen.xyz, pow(y, 0.5));
   let sd = max(dot(d, S.sun.xyz), 0.0);
   c += S.sunC.xyz * (pow(sd, 8.0) * 0.16 + pow(sd, 90.0) * 0.35);
-  c += S.sunC.xyz * 1.5 * smoothstep(0.99955, 0.9998, sd);
+  c += S.sunC.xyz * pow(sd, 90.0) * 0.6 * (S.orbs.y + S.orbs.z);   // glows up when hovered or clicked
+  let above = smoothstep(-0.002, 0.004, d.y);   // discs sink behind the horizon
+  // The sun: a bright disc, redder near the horizon.
+  if (S.sunD.w > 0.0) {
+    let sdd = dot(d, S.sunD.xyz);
+    let low = 1.0 - smoothstep(0.0, 0.12, S.sunD.y);
+    let sc = mix(vec3f(1.0, 0.96, 0.86), vec3f(1.0, 0.5, 0.22), low);
+    let disc = smoothstep(cos(0.03), cos(0.027), sdd);
+    c = mix(c, sc * (1.6 + 0.8 * S.orbs.y), disc * above);
+    c += sc * (pow(max(sdd, 0.0), 400.0) * (0.5 + 0.6 * S.orbs.y) + pow(max(sdd, 0.0), 40.0) * 0.12 * low) * above;
+  }
+  // The moon: a sphere lit from the side by its phase, with seas and a faint earthshine.
+  if (S.orbs.x > 0.0) {
+    let m = S.moonD.xyz;
+    let R = 0.036;
+    let rt = normalize(cross(m, vec3f(0.0, 1.0, 0.0))); let up = cross(rt, m);
+    let off = d - m * dot(d, m);
+    let uv = vec2f(dot(off, rt), dot(off, up)) / R;
+    let r2 = dot(uv, uv);
+    let halo = exp(-max(sqrt(r2) - 1.0, 0.0) * 2.2) * 0.12 * (1.0 + 2.0 * S.orbs.z);
+    let illum = 0.5 - 0.5 * cos(S.moonD.w * 6.2831853);
+    if (dot(d, m) > 0.0) {
+      c += vec3f(0.75, 0.82, 0.8) * halo * illum * S.orbs.x * above;
+      if (r2 < 1.0) {
+        let n = vec3f(uv, sqrt(1.0 - r2));
+        let th = S.moonD.w * 6.2831853;
+        let L = vec3f(sin(th), 0.0, -cos(th));
+        let lit = smoothstep(-0.04, 0.06, dot(n, L));
+        let seas = 0.78 + 0.22 * smoothstep(0.35, 0.65, vnoise(uv * 2.6 + 3.0)) - 0.08 * vnoise(uv * 9.0);
+        let mc = vec3f(0.93, 0.95, 0.9) * seas * (lit * (1.1 + 0.5 * S.orbs.z) + 0.05);
+        let edge = smoothstep(1.0, 0.9, r2);
+        c = mix(c, mc, edge * S.orbs.x * above * (0.22 + 0.78 * lit));   // the unlit side is only a faint earthshine
+      }
+    }
+  }
   if (clouds && d.y > 0.004) {
     let cover = S.zen.w;
     let p = d.xz / (d.y + 0.08) * 0.55 + vec2f(S.cam.w * 0.006, S.cam.w * 0.002);
@@ -323,10 +360,17 @@ fn eyeOpen(e : vec2f, sc : f32, blink : f32, side : f32, gaze : vec2f) -> vec4f 
   return vec4f(col, 1.0);
 }
 fn eyeArc(e : vec2f) -> f32 { let d = length(e * vec2f(1.0, 1.25)); return select(0.0, 1.0, abs(d - 0.72) < 0.2 && e.y > -0.15); }
+// Expression changes crossfade: the last face (colorA.w) fades into the new one (face.y) as colorB.w goes 0 to 1.
 fn face(lp : vec3f) -> vec4f {
+  let a = faceE(lp, S.colorA.w); let b = faceE(lp, S.face.y); let k = S.colorB.w;
+  let al = mix(a.a, b.a, k);
+  if (al < 0.001) { return vec4f(0.0); }
+  return vec4f((a.rgb * a.a * (1.0 - k) + b.rgb * b.a * k) / al, al);
+}
+fn faceE(lp : vec3f, expr : f32) -> vec4f {
   let u = atan2(lp.x, lp.z);
   let v = lp.y;
-  let blink = S.face.x; let expr = S.face.y; let ev = S.face.z; let mv = S.face.w; let eu = S.faceB.x;
+  let blink = S.face.x; let ev = S.face.z; let mv = S.face.w; let eu = S.faceB.x;
   let gaze = S.faceC.xy; let open = S.faceC.z;
   var col = vec3f(0.0); var a = 0.0;
   for (var side = -1.0; side < 1.5; side += 2.0) {
@@ -397,6 +441,24 @@ fn face(lp : vec3f) -> vec4f {
   // A soft studio highlight up-left, as in the 2D drawing.
   let hl = normalize(vec3f(-0.6, 0.7, 0.5));
   col += vec3f(1.0) * pow(max(dot(reflect(-V, n), hl), 0.0), 30.0) * 0.38 * front;
+  // Freezing over the day: frost spreads in patches, then the whole body turns to pale, glinting ice.
+  let fz = S.faceC.w;
+  if (fz > 0.001) {
+    let ang = atan2(i.lp.x, i.lp.z);
+    let fp = vec2f(ang * 2.2, i.lp.y * 5.0);
+    let cover = smoothstep(1.05 - fz * 1.3, 1.25 - fz * 1.3, fbm3(fp * 1.3 + 2.0) + 0.25);
+    let grain = fbm3(fp * 9.0);
+    let w1 = clamp(wrap, 0.0, 1.0);
+    var ice = mix(vec3f(0.6, 0.8, 0.94), vec3f(0.9, 0.96, 1.0), grain * 0.75 + 0.25 * w1) * (0.72 + 0.38 * w1);
+    ice += vec3f(0.5, 0.8, 1.0) * through * 0.6;
+    ice = mix(ice, skyQ(reflect(-V, n), false), F * 0.5);
+    // Glints: tiny crystal facets that twinkle.
+    let gp = fp * 26.0; let cell = floor(gp);
+    let h = fract(sin(dot(cell, vec2f(12.9898, 78.233))) * 43758.5453);
+    let tw = 0.4 + 0.6 * sin(S.cam.w * 2.5 + h * 40.0);
+    ice += vec3f(1.0) * select(0.0, 1.0, h > 0.94) * smoothstep(0.32, 0.05, length(fract(gp) - 0.5)) * max(tw, 0.0) * front;
+    col = mix(col, ice, cover * (0.55 + 0.35 * fz));
+  }
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
   return vec4f(fogged(col, i.wp) + S.colorA.xyz * 0.24 * S.deepC.w, 1.0);   // a faint glow of its own in the dark
@@ -447,6 +509,10 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let L = S.sun.xyz;
   var base = i.col;
   var gloss = 0.0;
+  if (i.st.x < -1.5) {   // fairy lights: they glow, brighter in the dark, and twinkle
+    let tw = 0.65 + 0.35 * sin(S.cam.w * 2.2 + i.st.y);
+    return vec4f(fogged(i.col * (0.9 + 0.5 * S.sunC.w), i.wp) + i.col * tw * (0.25 + 1.1 * S.deepC.w), 1.0);
+  }
   if (i.st.x >= 0.0) {   // candy cane: a red spiral stripe with a thin second stripe, glossy
     let f = fract(i.st.x + i.st.y);
     base = select(vec3f(0.97, 0.95, 0.93), vec3f(0.78, 0.05, 0.08), f < 0.36);
@@ -757,6 +823,101 @@ function foodMesh() {
   }
   return new Float32Array(out);
 }
+function treeMesh() {
+  // A little Christmas tree with lights, baubles, a star and presents, inside a candy-cane fence.
+  // Local coordinates: the trunk stands at the origin on the plaza's top. st.x = -2 marks lights (they glow), st.y their twinkle phase.
+  const out = [], rand = mulberry32(25);
+  const put = (p, n, c, st = [-1, 0]) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
+  const quad = (a, b2, c, d, n, col, st) => { for (const p of [a, b2, c, a, c, d]) put(p, n, col, st); };
+  const box = (cx, cy, cz, sx, sy, sz, col, yaw = 0, st) => {
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const R = ([x, y, z]) => [cx + cs * x + sn * z, cy + y, cz - sn * x + cs * z], RN = ([x, y, z]) => [cs * x + sn * z, y, -sn * x + cs * z];
+    const hx = sx / 2, hz = sz / 2;
+    const f = [[[0, 1, 0], [[-hx, sy, -hz], [-hx, sy, hz], [hx, sy, hz], [hx, sy, -hz]]], [[0, 0, 1], [[-hx, 0, hz], [hx, 0, hz], [hx, sy, hz], [-hx, sy, hz]]],
+      [[0, 0, -1], [[hx, 0, -hz], [-hx, 0, -hz], [-hx, sy, -hz], [hx, sy, -hz]]], [[1, 0, 0], [[hx, 0, hz], [hx, 0, -hz], [hx, sy, -hz], [hx, sy, hz]]],
+      [[-1, 0, 0], [[-hx, 0, -hz], [-hx, 0, hz], [-hx, sy, hz], [-hx, sy, -hz]]]];
+    for (const [n, q] of f) quad(...q.map(R), RN(n), col, st);
+  };
+  const sphere = (cx, cy, cz, r, col, st, U = 10, V = 6) => {
+    const P = (i, j) => { const u = i / U * Math.PI * 2, v = j / V * Math.PI - Math.PI / 2; const n = [Math.cos(v) * Math.cos(u), Math.sin(v), Math.cos(v) * Math.sin(u)]; return [[cx + n[0] * r, cy + n[1] * r, cz + n[2] * r], n]; };
+    for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) { const a = P(i, j), b2 = P(i + 1, j), c = P(i + 1, j + 1), d = P(i, j + 1); for (const q of [a, b2, c, a, c, d]) put(q[0], q[1], col, st); }
+  };
+  const cone = (y0, h, r, col, U = 28, snow = 0.7) => {
+    for (let k = 0; k < U; k++) {
+      const a0 = k / U * Math.PI * 2, a1 = (k + 1) / U * Math.PI * 2, wob = (a) => r * (1 + 0.06 * Math.sin(a * 7));
+      const n0 = norm([Math.cos(a0) * h, r, Math.sin(a0) * h]), n1 = norm([Math.cos(a1) * h, r, Math.sin(a1) * h]);
+      put([Math.cos(a0) * wob(a0), y0, Math.sin(a0) * wob(a0)], n0, col, [-1, snow]); put([0, y0 + h, 0], norm([Math.cos((a0 + a1) / 2) * h, r, Math.sin((a0 + a1) / 2) * h]), col, [-1, snow]);
+      put([Math.cos(a1) * wob(a1), y0, Math.sin(a1) * wob(a1)], n1, col, [-1, snow]);
+      put([0, y0, 0], [0, -1, 0], col, [-1, 0]); put([Math.cos(a0) * r, y0, Math.sin(a0) * r], [0, -1, 0], col, [-1, 0]); put([Math.cos(a1) * r, y0, Math.sin(a1) * r], [0, -1, 0], col, [-1, 0]);
+    }
+  };
+  const cyl = (cx, cz, y0, h, r, col, stFn, U = 10) => {
+    for (let k = 0; k < U; k++) {
+      const a0 = k / U * Math.PI * 2, a1 = (k + 1) / U * Math.PI * 2, P = (a, y) => [cx + Math.cos(a) * r, y, cz + Math.sin(a) * r], N = (a) => [Math.cos(a), 0, Math.sin(a)];
+      const st = (a, y) => stFn ? stFn(a, y) : [-1, 0];
+      for (const [a, y] of [[a0, y0], [a1, y0], [a1, y0 + h], [a0, y0], [a1, y0 + h], [a0, y0 + h]]) put(P(a, y), N(a), col, st(a, y));
+      put([cx, y0 + h, cz], [0, 1, 0], col, st(0, y0 + h)); put(P(a1, y0 + h), [0, 1, 0], col, st(a1, y0 + h)); put(P(a0, y0 + h), [0, 1, 0], col, st(a0, y0 + h));
+    }
+  };
+  // trunk and tiers
+  cyl(0, 0, 0, 0.5, 0.17, [0.36, 0.22, 0.12]);
+  const tiers = [[0.38, 1.05, 1.2], [0.95, 0.95, 0.96], [1.5, 0.85, 0.72], [2.0, 0.8, 0.46]];
+  tiers.forEach(([y, h, r], i) => cone(y, h, r, [0.07, 0.3 + 0.03 * i, 0.15]));
+  // lights and baubles sit just outside each tier's surface
+  const onTree = (y, a, out2) => { for (const [y0, h, r] of tiers) if (y >= y0 && y <= y0 + h * 0.75) { const rr = r * (1 - (y - y0) / h) + out2; return [Math.cos(a) * rr, y, Math.sin(a) * rr]; } return null; };
+  const lightCols = [[1, 0.78, 0.35], [1, 0.3, 0.3], [0.4, 0.7, 1], [0.5, 1, 0.55]];
+  for (let k = 0; k < 46; k++) {   // a spiral string of lights
+    const t = k / 46, y = 0.45 + t * 2.15, a = t * Math.PI * 2 * 4.2;
+    const p = onTree(y, a, 0.03); if (p) sphere(...p, 0.045, lightCols[k % 4], [-2, k * 1.7], 6, 4);
+  }
+  const baubleCols = [[0.8, 0.08, 0.1], [0.95, 0.75, 0.25], [0.2, 0.35, 0.85], [0.85, 0.85, 0.9]];
+  for (let k = 0; k < 16; k++) {
+    const y = 0.55 + rand() * 1.9, a = rand() * Math.PI * 2;
+    const p = onTree(y, a, 0.06); if (p) sphere(...p, 0.085 + rand() * 0.03, baubleCols[k % 4]);
+  }
+  // star: two crossed five-point stars, glowing gold
+  for (const yaw of [0, Math.PI / 2]) {
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    for (let k = 0; k < 10; k++) {
+      const a0 = k / 10 * Math.PI * 2, a1 = (k + 1) / 10 * Math.PI * 2, r0 = k % 2 ? 0.11 : 0.26, r1 = k % 2 ? 0.26 : 0.11;
+      const P = (a, r) => { const x = Math.sin(a) * r; return [cs * x, 2.95 + Math.cos(a) * r, -sn * x]; };
+      for (const p of [[cs * 0, 2.95, 0], P(a0, r0), P(a1, r1)]) put(p, [sn, 0, cs], [1, 0.82, 0.35], [-2, 0.5]);
+      for (const p of [[0, 2.95, 0], P(a1, r1), P(a0, r0)]) put(p, [-sn, 0, -cs], [1, 0.82, 0.35], [-2, 0.5]);
+    }
+  }
+  // presents with ribbons and bows
+  const gifts = [[0.75, 0.4, 0.42, 0.36, 0.38, [0.75, 0.1, 0.14], [0.98, 0.85, 0.4]], [1.0, 1.7, 0.32, 0.3, 0.3, [0.15, 0.45, 0.3], [0.95, 0.2, 0.2]],
+    [0.85, 3.0, 0.5, 0.28, 0.34, [0.25, 0.4, 0.85], [0.97, 0.97, 0.97]], [0.7, 4.2, 0.3, 0.42, 0.3, [0.95, 0.9, 0.85], [0.8, 0.12, 0.15]],
+    [1.05, 5.3, 0.36, 0.26, 0.4, [0.85, 0.6, 0.15], [0.3, 0.2, 0.6]], [0.45, 2.3, 0.26, 0.22, 0.26, [0.6, 0.15, 0.5], [0.95, 0.85, 0.4]]];
+  for (const [r, a, sx, sy, sz, col, rib] of gifts) {
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, yaw = a * 1.3;
+    box(x, 0, z, sx, sy, sz, col, yaw);
+    box(x, 0, z, sx + 0.012, sy + 0.008, 0.06, rib, yaw); box(x, 0, z, 0.06, sy + 0.008, sz + 0.012, rib, yaw);
+    box(x, sy, z, 0.12, 0.07, 0.05, rib, yaw + 0.7); box(x, sy, z, 0.12, 0.07, 0.05, rib, yaw - 0.7);
+  }
+  // the fence: candy-cane posts joined by a red rail
+  const FR = TREE.fence, NP = 16;
+  for (let k = 0; k < NP; k++) {
+    const a = k / NP * Math.PI * 2, x = Math.cos(a) * FR, z = Math.sin(a) * FR;
+    cyl(x, z, 0, 0.52, 0.05, [1, 1, 1], (aa, y) => [y * 2.2, aa / (Math.PI * 2)], 8);
+    sphere(x, 0.54, z, 0.065, [0.95, 0.95, 0.95]);
+  }
+  for (const [y, rr] of [[0.44, 0.035], [0.22, 0.03]]) {
+    const U = 64, V = 6;
+    const P = (i, j) => { const u = i / U * Math.PI * 2, v = j / V * Math.PI * 2; return [[(FR + rr * Math.cos(v)) * Math.cos(u), y + rr * Math.sin(v), (FR + rr * Math.cos(v)) * Math.sin(u)], [Math.cos(v) * Math.cos(u), Math.sin(v), Math.cos(v) * Math.sin(u)]]; };
+    for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) { const a = P(i, j), b2 = P(i + 1, j), c = P(i + 1, j + 1), d = P(i, j + 1); for (const q of [a, b2, c, a, c, d]) put(q[0], q[1], [0.78, 0.07, 0.1]); }
+  }
+  return new Float32Array(out);
+}
+// Where the tree stands on the plaza, and its fence's radius: nothing goes inside.
+const TREE = { x: -0.6, z: -4.6, fence: 1.6 };
+const outsideTree = (x, z, m = 0) => Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
+function pushOutOfTree(x, z, m) {
+  const dx = x - TREE.x, dz = z - TREE.z, d = Math.hypot(dx, dz), R = TREE.fence + m;
+  if (d >= R) return [x, z];
+  const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0;
+  return [TREE.x + ux * R, TREE.z + uz * R];
+}
 function propsMesh() {
   const out = [];
   const push = (p, n, c, st) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
@@ -879,7 +1040,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 496, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 544, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -945,7 +1106,8 @@ async function main() {
   const upload = (arr, usage) => { const b = device.createBuffer({ size: arr.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, arr); return b; };
   const plaza = plazaMesh(CFG.plaza, CFG.plazaTop, -4);
   const plazaV = upload(plaza.v, GPUBufferUsage.VERTEX), plazaI = upload(plaza.i, GPUBufferUsage.INDEX);
-  const poopM = poopMesh(), foodM = foodMesh();
+  const poopM = poopMesh(), foodM = foodMesh(), treeM = treeMesh();
+  const treeV = upload(treeM, GPUBufferUsage.VERTEX), treeIB = upload(new Float32Array([TREE.x, CFG.plazaTop, TREE.z, 1, 0, 1, 0, 0]), GPUBufferUsage.VERTEX);
   const poopV = upload(poopM, GPUBufferUsage.VERTEX), foodV = upload(foodM, GPUBufferUsage.VERTEX);
   const MAXP = 8, MAXF = 4, MAXFX = 160;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
@@ -1088,9 +1250,9 @@ async function main() {
   let night = tod.cur.scary;
   window.setNight = () => {};   // the old dark-mode switch: the clock decides now
   function todTick(dt) {
-    const target = todFixed ? LOOKS[todFixed] : lookAt(nowHour());
+    const target = todFixed ? LOOKS[todFixed] : lookAt(window.__hour != null ? window.__hour % 24 : nowHour());
     tod.cur = mixLook(tod.cur, target, 1 - Math.exp(-dt * 1.5));
-    tod.sun = norm(tod.cur.sun);
+    skyTick(dt);
     night = tod.cur.scary;
     // Lightning, at night: a bright first stroke, a flicker, and the bolt in the sky.
     if (night > 0.6 && clock > tod.nextStrike) {
@@ -1104,6 +1266,103 @@ async function main() {
     tod.bolt = night * (st < 0.45 ? (st < 0.06 || (st > 0.16 && st < 0.24) || st > 0.32 ? 1.6 : 0.3) : 0);
   }
   let onStrike = null;
+  // ---------------- the sun and the moon, by the clock and the date
+  // Both cross the visible band of sky: rising on the left, setting on the right, low as a winter sun.
+  const sky = { sun: [0, 0.1, -1], sunUp: 0, moon: [0, 0.1, -1], moonUp: 0, phase: 0.5, sunGlow: 0, moonGlow: 0, hover: null, sunT: 0, rise: 7, set: 17 };
+  const REP_HOUR = { morning: null, day: 12.4, evening: null, night: 23.2 };
+  const D2R = Math.PI / 180;
+  const dirAt = (az, el) => [Math.cos(el * D2R) * Math.sin(az * D2R), Math.sin(el * D2R), -Math.cos(el * D2R) * Math.cos(az * D2R)];
+  function skyHour() {
+    if (window.__hour != null) return window.__hour;
+    if (!todFixed) return nowHour();
+    if (todFixed === 'morning') return sky.rise + 0.8;
+    if (todFixed === 'evening') return sky.set - 0.25;
+    return REP_HOUR[todFixed];
+  }
+  function skyTick(dt) {
+    const now = new Date(), doy = (now - new Date(now.getFullYear(), 0, 0)) / 864e5;
+    const len = 12 + 2.9 * Math.cos(2 * Math.PI * (doy - 172) / 365.25), noon = 12.3;   // day length at about 40 degrees north
+    sky.rise = noon - len / 2; sky.set = noon + len / 2;
+    const h = skyHour();
+    const t = (h - sky.rise) / (sky.set - sky.rise);
+    sky.sunT = t;
+    sky.sun = dirAt(-14 + 70 * clamp(t, -0.4, 1.4), 6.6 * Math.sin(Math.PI * clamp(t, -0.5, 1.5)));
+    sky.sunUp = t > -0.1 && t < 1.1 ? 1 : 0;
+    // The moon is up from a little after sunset until a little before dawn.
+    const mr = sky.set + 0.75, ms = sky.rise + 24 - 0.75;
+    const tm = (((h - mr) % 24) + 24) % 24 / (ms - mr);
+    sky.moonUp = tm < 1.08 ? clamp(Math.min(tm + 0.08, 1.08 - tm) * 12, 0, 1) : 0;
+    sky.moon = dirAt(-8 + 60 * Math.min(tm, 1.1), 6.2 * Math.sin(Math.PI * Math.min(tm, 1.1)));
+    sky.phase = ((Date.now() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5 / 29.530588853 % 1 + 1) % 1;
+    if (q.has('phase')) sky.phase = +q.get('phase');
+    // The light falls from the sun by day and from the moon at night.
+    const w = clamp((sky.sun[1] + 0.03) / 0.07, 0, 1);
+    const sunL = [sky.sun[0], Math.max(sky.sun[1], 0.06), sky.sun[2]], moonL = [sky.moon[0], Math.max(sky.moon[1], 0.12), sky.moon[2]];
+    tod.sun = norm(sunL.map((v, k) => v * w + moonL[k] * (1 - w)));
+    // Hover and click glow
+    const hv = sky.hover;
+    sky.sunGlow = Math.max(sky.sunGlow * Math.exp(-dt * 1.8), hv === 'sun' ? 0.45 : 0);
+    sky.moonGlow = Math.max(sky.moonGlow * Math.exp(-dt * 1.8), hv === 'moon' ? 0.45 : 0);
+  }
+  // Which of them (if any) sits under a point on the screen, in CSS pixels.
+  function orbAt(x, y) {
+    if (!cam.vp) return null;
+    for (const [name, dir, up, ang] of [['sun', sky.sun, sky.sunUp && sky.sun[1] > -0.01, 0.03], ['moon', sky.moon, sky.moonUp > 0.3 && sky.moon[1] > -0.01, 0.036]]) {
+      if (!up) continue;
+      const far = (k) => cam.pos[k] + dir[k] * 1000;
+      const w = cam.vp[3] * far(0) + cam.vp[7] * far(1) + cam.vp[11] * far(2) + cam.vp[15];
+      if (w <= 0) continue;
+      const [px, py] = project(far(0), far(1), far(2));
+      const sx = (px + 1) / 2 * innerWidth, sy = (1 - py) / 2 * innerHeight;
+      const r = Math.max(26, ang / cam.tan / 2 * innerHeight * 1.6);
+      if (Math.hypot(x - sx, y - sy) < r) return { name, sx, sy, r };
+    }
+    return null;
+  }
+  const fmtTime = (h) => { h = ((h % 24) + 24) % 24; const H = Math.floor(h), M = Math.round((h - H) * 60) % 60; return `${(H + 11) % 12 + 1}:${String(M).padStart(2, '0')} ${H < 12 ? 'am' : 'pm'}`; };
+  function phaseName(p) {
+    const lit = 0.5 - 0.5 * Math.cos(p * 2 * Math.PI), wax = p < 0.5;
+    if (lit < 0.03) return 'New moon'; if (lit > 0.97) return 'Full moon';
+    if (Math.abs(lit - 0.5) < 0.06) return wax ? 'First quarter' : 'Last quarter';
+    return (wax ? 'Waxing ' : 'Waning ') + (lit < 0.5 ? 'crescent' : 'gibbous');
+  }
+  const skyCap = document.createElement('div');
+  skyCap.dataset.testid = 'sky-caption';
+  skyCap.style.cssText = 'position:fixed;pointer-events:none;padding:6px 11px;border-radius:12px;font:500 12px/1.35 -apple-system,system-ui,sans-serif;color:#fff;background:rgba(30,34,48,.38);backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);border:1px solid rgba(255,255,255,.22);opacity:0;transition:opacity .35s;white-space:nowrap;transform:translate(-50%,0);z-index:5';
+  document.body.appendChild(skyCap);
+  let capUntil = 0;
+  function showSkyCaption(o) {
+    const illum = Math.round((0.5 - 0.5 * Math.cos(sky.phase * 2 * Math.PI)) * 100);
+    skyCap.innerHTML = o.name === 'sun'
+      ? `<b data-testid="sky-caption-title">Sun</b><br><span data-testid="sky-caption-detail">rose ${fmtTime(sky.rise)} · sets ${fmtTime(sky.set)}</span>`
+      : `<b data-testid="sky-caption-title">${phaseName(sky.phase)}</b><br><span data-testid="sky-caption-detail">${illum}% lit · sets ${fmtTime(sky.rise - 0.75)}</span>`;
+    skyCap.style.left = `${o.sx}px`; skyCap.style.top = `${o.sy + o.r + 6}px`; skyCap.style.opacity = '1';
+    capUntil = clock + 3.5;
+  }
+  function skyPointer() {
+    const o = ptr.inside ? orbAt(ptr.x, ptr.y) : null;
+    sky.hover = o ? o.name : null;
+    if (o) showSkyCaption(o);
+    if (clock > capUntil) skyCap.style.opacity = '0';
+  }
+  let onOrb = null;
+  function skyClick(x, y) {
+    const o = orbAt(x, y); if (!o) return false;
+    if (o.name === 'sun') sky.sunGlow = 1.4; else sky.moonGlow = 1.4;
+    showSkyCaption(o);
+    if (onOrb) onOrb(o.name);
+    return true;
+  }
+  // How frozen the droplet is: clear at dawn, frosting over through the day, solid at night.
+  function freezeTarget() {
+    if (window.__freeze != null) return window.__freeze;   // set by a capture script
+    if (q.has('freeze')) return clamp(+q.get('freeze'), 0, 1);
+    if (todFixed) return { morning: 0.08, day: 0.42, evening: 0.75, night: 1 }[todFixed];
+    const h = window.__hour != null ? window.__hour % 24 : nowHour(), ease = (x) => x * x * (3 - 2 * x);
+    if (h >= 5 && h < 7) return 1 - ease((h - 5) / 2);   // thaws at dawn
+    if (h >= 7 && h < 21) return ease((h - 7) / 14);
+    return 1;
+  }
   // Frost comes and goes in a slow cycle while it is dreamy: about 22 s creeping in, a pause, then melting.
   let frostT0 = 0;
   function frostNow() {
@@ -1159,7 +1418,7 @@ async function main() {
   const groundAt = (x, z, t) => onPlaza(x, z, 0.15) ? CFG.plazaTop : waveHeight(x, z, t) - 0.42 * SZ;
   const hosted = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.droplet);
   const b = { present: !hosted, nb: { left: false, right: false }, x: -2.6, z: 0.8, y: CFG.plazaTop, vx: 0, vy: 0, vz: 0, air: false, crouch: 0, yaw: 0.4, yawT: 0.4, spin: 0,
-    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, gazeU: 0, gazeV: 0, gazeTU: 0, gazeTV: 0, mouth: 0.3, mouthT: 0.3, moodAt: 3, blink: 1, blinkAt: 2, act: null, swim: false };
+    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, gazeU: 0, gazeV: 0, gazeTU: 0, gazeTV: 0, mouth: 0.3, mouthT: 0.3, moodAt: 3, blink: 1, blinkAt: 2, act: null, swim: false, exprCur: 0, exprPrev: 0, exprK: 1, lxS: 0, lzS: 0, freeze: -1 };
   const ripples = [{ x: 0, z: 0, t0: -99, a: 0 }, { x: 0, z: 0, t0: -99, a: 0 }];
   let ripIdx = 0;
   function splash(x, z, a) { ripples[ripIdx] = { x, z, t0: clock, a }; ripIdx = 1 - ripIdx; }
@@ -1167,6 +1426,7 @@ async function main() {
   function hop(tx, tz, big = false) {   // start a hop toward (tx, tz); returns false if airborne
     if (b.air || b.crouch > 0) return false;
     if (!b.allowWater) { const m = P - 0.7; tx = clamp(tx, -m, m); tz = clamp(tz, -m, m); }   // stay on the plaza
+    [tx, tz] = pushOutOfTree(tx, tz, 0.75);   // and out of the tree's fence
     let dx = tx - b.x, dz = tz - b.z; const d = Math.hypot(dx, dz);
     const lim = big ? 3.4 : CFG.maxHop;
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
@@ -1189,6 +1449,11 @@ async function main() {
     if (b.air) {
       b.vy -= G * dt;
       b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+      if (!outsideTree(b.x, b.z, 0.72)) {   // the fence stops it: slide around it, never through
+        [b.x, b.z] = pushOutOfTree(b.x, b.z, 0.72);
+        const nx = b.x - TREE.x, nz = b.z - TREE.z, nl = Math.hypot(nx, nz), vn = (b.vx * nx + b.vz * nz) / nl;
+        if (vn < 0) { b.vx -= vn * nx / nl; b.vz -= vn * nz / nl; }
+      }
       b.syT = 1 + clamp(b.vy * 0.025, -0.12, 0.2);
       const gy = groundAt(b.x, b.z, clock);
       if (b.y <= gy && b.vy < 0) {   // landing: the squash spring takes the impact
@@ -1224,7 +1489,7 @@ async function main() {
   // ---------------- pet care: hunger, mood, food, poop
   const HOUR = 3600 * 1000;
   const pet = { hunger: 0.35, happy: 0.75, poops: [], foods: [], fx: [], nextPoop: 0, saveAt: 0 };
-  const spot = (m = 1) => [rnd(-P + m, P - m), rnd(-P + m, P - m)];
+  const spot = (m = 1) => { for (;;) { const s = [rnd(-P + m, P - m), rnd(-P + m, P - m)]; if (outsideTree(s[0], s[1], 0.5)) return s; } };
   function addFx(kind, x, y, z, n, spread, size, rise, dur) {
     for (let i = 0; i < n; i++) pet.fx.push({ kind, x: x + rnd(-spread, spread), y: y + rnd(-spread, spread) * 0.5, z: z + rnd(-spread, spread), size: size * rnd(0.7, 1.2), rise: rise * rnd(0.7, 1.3), dur: dur * rnd(0.8, 1.2), t0: clock + rnd(0, 0.25) });
   }
@@ -1256,7 +1521,7 @@ async function main() {
     const hrs = clamp((Date.now() - (s.savedAt || Date.now())) / HOUR, 0, 48);
     pet.hunger = clamp((s.hunger ?? 0.35) + hrs / 8, 0, 1);
     pet.happy = clamp((s.happy ?? 0.75) - hrs / 14 - hrs * 0.06 * (s.poops || []).length, 0, 1);
-    pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(x, z));
+    pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(...pushOutOfTree(x, z, 0.5)));   // older saves may sit where the tree now stands
     pet.nextPoop = s.nextPoop || 0;
     if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
     savePet();
@@ -1396,6 +1661,7 @@ async function main() {
 
   // A click on the desktop (x, y in this view's CSS pixels): on the droplet it is a pat; elsewhere it hops to that spot on the plaza.
   window.petGoto = (x, y) => {
+    if (skyClick(x, y)) return;   // the sun or the moon
     if (!b.present || !cam.vp) return;
     if (panelClick(x, y)) return;
     const [hx, hy] = project(b.x, b.y + 0.7 * SZ * b.sy, b.z);
@@ -1406,7 +1672,7 @@ async function main() {
     const d = [0, 1, 2].map((k) => cam.fwd[k] + cam.right[k] * nx * cam.tan * cam.asp + cam.up[k] * ny * cam.tan);
     if (d[1] > -1e-3) return;   // clicked the sky
     const t = (CFG.plazaTop - cam.pos[1]) / d[1], m = P - 0.7;
-    b.gotoTarget = [clamp(cam.pos[0] + d[0] * t, -m, m), clamp(cam.pos[2] + d[2] * t, -m, m)];
+    b.gotoTarget = pushOutOfTree(clamp(cam.pos[0] + d[0] * t, -m, m), clamp(cam.pos[2] + d[2] * t, -m, m), 0.75);
     addFx(1, b.gotoTarget[0], CFG.plazaTop + 0.1, b.gotoTarget[1], 3, 0.15, 0.12, 0.3, 0.6);
     startAct('goto');
   };
@@ -1425,13 +1691,16 @@ async function main() {
           a.moodAt = a.t + rnd(1.2, 3);
         }
         return a.t > a.dur; } },
+    skyGaze: { start(a) { const d = a.dir; b.yawT = Math.atan2(d[0], d[2]); b.expr = a.which === 'sun' ? 1 : 3; b.mouthT = a.which === 'sun' ? 1 : 0.8; b.gazeTV = 0.9; },
+      update(a) { b.leanX = -0.16 * Math.min(1, a.t * 4); b.gazeTV = 0.9; if (a.t > 0.5 && a.t < 0.6 && !b.air && a.which === 'sun') hop(b.x, b.z);
+        if (a.t > 2.4) { b.leanX = 0; b.expr = 0; b.yawT = faceCamera(); return true; } return false; } },
     wink: { start(a) { b.yawT = faceCamera(); b.expr = 0; b.leanZ = 0; },
       update(a) { if (a.t > 0.4 && a.t < 1.3) { b.expr = 4; b.leanZ = -0.12; b.mouthT = 0.7; } else { b.leanZ = 0; } if (a.t > 1.8) { b.expr = 0; return true; } return false; } },
     giggle: { start(a) { b.yawT = faceCamera(); b.expr = 1; b.mouthT = 1; },
-      update(a) { b.leanZ = 0.07 * Math.sin(a.t * 30); b.syT = 1 + 0.05 * Math.abs(Math.sin(a.t * 15)); b.mouthT = 0.6 + 0.4 * Math.abs(Math.sin(a.t * 15)); if (a.t > 1.6) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
+      update(a) { b.leanZ = 0.11 * Math.sin(a.t * 30); b.syT = 1 + 0.05 * Math.abs(Math.sin(a.t * 15)); b.mouthT = 0.6 + 0.4 * Math.abs(Math.sin(a.t * 15)); if (a.t > 1.6) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
     blep: { start(a) { b.yawT = faceCamera(); b.expr = 6; b.mouthT = 0.4; b.leanX = -0.08; },
       update(a) { if (a.t > 2.2) { b.leanX = 0; b.expr = 0; return true; } return false; } },
-    wander: { start(a) { a.target = [rnd(-P + 1, P - 1), rnd(-P + 1, P - 1)]; b.expr = 0; },
+    wander: { start(a) { a.target = spot(1); b.expr = 0; },
       update(a) { if (b.air || b.crouch > 0) return false; if (Math.hypot(a.target[0] - b.x, a.target[1] - b.z) < 0.2) return true; a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(...a.target); a.wait = rnd(0.1, 0.35); } return a.t > 12; } },
     lookAround: { start(a) { a.dur = rnd(2.5, 4); a.base = b.yaw; b.expr = 0; },
       update(a) { b.yawT = a.base + 1.1 * Math.sin(a.t * 1.6); b.leanX = -0.08 * Math.abs(Math.sin(a.t * 1.6)); return a.t > a.dur; } },
@@ -1499,7 +1768,7 @@ async function main() {
       update(a) { if (a.t > 0.3 && a.t < 0.4 && !b.air) hop(b.x, b.z, false); return a.t > 1.6; } },
     shiver: { start(a) { a.dur = rnd(3, 6); a.lookAt = 0; b.expr = Math.random() < 0.5 ? 3 : 8; b.mouthT = 0.2; },
       update(a) {
-        b.leanZ = 0.045 * Math.sin(a.t * 47); b.syT = 0.9 + 0.015 * Math.sin(a.t * 31);
+        b.leanZ = 0.08 * Math.sin(a.t * 47); b.syT = 0.9 + 0.015 * Math.sin(a.t * 31);
         if (a.t > a.lookAt) { a.lookAt = a.t + rnd(0.4, 1.1); b.yawT = faceCamera() + rnd(-1.4, 1.4); b.gazeTU = rnd(-1, 1); }
         if (a.t > a.dur) { b.leanZ = 0; b.syT = 1; b.expr = 0; return true; } return false; } },
     mope: { start(a) { a.dur = rnd(3, 6); b.expr = 8; b.mouthT = 0.1; b.yawT = faceCamera() + rnd(-0.6, 0.6); },
@@ -1517,6 +1786,7 @@ async function main() {
     startAct(r < 0.32 ? 'wander' : r < 0.5 ? 'idle' : r < 0.6 ? 'lookAround' : r < 0.7 ? 'dance' : r < 0.77 ? 'spin' : r < 0.83 ? 'wink' : r < 0.89 ? 'giggle' : r < 0.94 ? 'blep' : 'nap');   // 'swim' only on request
   }
   startAct('idle');
+  onOrb = (which) => { if (b.present && !b.air && b.act && !['eat', 'goto'].includes(b.act.name)) { b.act = { name: 'skyGaze', t: 0, which, dir: which === 'sun' ? sky.sun : sky.moon }; LIB.skyGaze.start(b.act); } };
   onStrike = () => { if (b.present && !b.air && b.act && !['eat', 'petted', 'goto'].includes(b.act.name)) setTimeout(() => startAct('surprised'), 120); };
   // ---- Travelling between screens (the native host tells each page where the droplet is) ----
   function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
@@ -1610,7 +1880,7 @@ async function main() {
   }
 
   // ---------------- frame
-  const su = new Float32Array(124);
+  const su = new Float32Array(136);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
   // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
@@ -1636,17 +1906,25 @@ async function main() {
   // One frame of simulation and drawing. Called by the loop, or by captureFrame() for videos.
   function step(dt) {
     clock += dt;
-    todTick(dt);
+    todTick(dt); skyPointer();
 
     updateCamera(clock, dt);
     brain(dt);
     physics(dt);
 
     // Droplet transform: base at (x, y, z); yaw, lean, squash-stretch, size.
-    const sx = 1 / Math.sqrt(Math.max(b.sy, 0.3));
-    const R = M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.leanZ), M4.RX(b.leanX)));
-    const model = M4.mul(M4.T(b.x, b.y, b.z), M4.mul(R, M4.S(SZ * sx, SZ * b.sy, SZ * sx)));
-    const nrm = M4.mul(R, M4.S(1 / sx, 1 / b.sy, 1 / sx));
+    // Freeze slowly toward the hour's level; frozen, it wobbles less.
+    const fzT = freezeTarget(); b.freeze = b.freeze < 0 ? fzT : b.freeze + (fzT - b.freeze) * (1 - Math.exp(-dt * (window.__freeze != null ? 8 : 0.4)));
+    const syR = 1 + (b.sy - 1) * (1 - 0.45 * b.freeze);
+    // Leans ease toward what the action asks for, so a pose never snaps in one frame.
+    b.lxS += (b.leanX - b.lxS) * (1 - Math.exp(-dt * 20)); b.lzS += (b.leanZ - b.lzS) * (1 - Math.exp(-dt * 20));
+    // Expressions crossfade over about a sixth of a second.
+    if (b.expr !== b.exprCur) { if (b.exprK > 0.5) b.exprPrev = b.exprCur; b.exprCur = b.expr; b.exprK = 0; }
+    b.exprK = Math.min(1, b.exprK + dt / 0.16);
+    const sx = 1 / Math.sqrt(Math.max(syR, 0.3));
+    const R = M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS), M4.RX(b.lxS)));
+    const model = M4.mul(M4.T(b.x, b.y, b.z), M4.mul(R, M4.S(SZ * sx, SZ * syR, SZ * sx)));
+    const nrm = M4.mul(R, M4.S(1 / sx, 1 / syR, 1 / sx));
     su.set(cam.vp, 0); su.set(model, 16); su.set(nrm, 32);
     su.set([...cam.pos, clock], 48);
     su.set([...tod.sun, b.present ? CFG.plaza : -1e4], 52);   // no plaza (and no foam around it) on screens without the droplet
@@ -1654,15 +1932,16 @@ async function main() {
     su.set([...cam.up, cam.asp], 60);
     su.set([...cam.fwd, CFG.plazaTop], 64);
     su.set([b.x, b.y, b.z, Math.max(0, b.y - groundAt(b.x, b.z, clock))], 68);
-    su.set([b.blink, b.expr, MODEL.face.eyeV * MODEL.height, MODEL.face.mouthV * MODEL.height], 72);
+    su.set([b.blink, b.exprCur, MODEL.face.eyeV * MODEL.height, MODEL.face.mouthV * MODEL.height], 72);
     su.set([MODEL.face.eyeU, MODEL.tipCurl, MODEL.height, MODEL.radius], 76);
-    su.set([...MODEL.color, 1], 80); su.set([...MODEL.deep, 1], 84);
+    su.set([...MODEL.color, b.exprPrev], 80); su.set([...MODEL.deep, b.exprK], 84);
     su.set([ripples[0].x, ripples[0].z, clock - ripples[0].t0, ripples[0].a], 88);
     su.set([ripples[1].x, ripples[1].z, clock - ripples[1].t0, ripples[1].a], 92);
-    su.set([b.gazeU, b.gazeV, b.mouth, 0], 96);
+    su.set([b.gazeU, b.gazeV, b.mouth, b.freeze], 96);
     { const T = tod.cur;
       su.set([...T.zen, T.cloud], 100); su.set([...T.hor, T.fog], 104); su.set([...T.sunCol, T.light], 108);
-      su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120); }
+      su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
+      su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, 0], 132); }
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -1680,6 +1959,7 @@ async function main() {
     sp.setPipeline(icePipe); sp.setVertexBuffer(0, iceV); sp.setVertexBuffer(1, iceInstBuf); sp.draw(iceM.length / 6, CFG.icebergs.length);
     sp.setPipeline(oceanPipe); sp.setIndexBuffer(oceanI, 'uint32'); sp.drawIndexed(oi.length);
     if (b.present) {   // the pet's things
+      sp.setPipeline(petPipe); sp.setVertexBuffer(0, treeV); sp.setVertexBuffer(1, treeIB); sp.draw(treeM.length / 11, 1);
       let n = 0;
       for (const p of pet.poops) { if (n >= MAXP) break; const k = p.clean >= 0 ? Math.max(0, 1 - (clock - p.clean) / 0.45) : Math.min(1, (clock - p.t0) / 0.35);
         poopInst.set([p.x, CFG.plazaTop, p.z, 0.34 * k * p.s, p.yaw, 1 + 0.06 * Math.sin(clock * 2 + p.yaw * 5), 0, 0], n++ * 8); }

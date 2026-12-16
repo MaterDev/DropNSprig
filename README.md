@@ -19,6 +19,19 @@ squash-and-stretch spring, and its animation library is: idle, wander, lookAroun
   is nervous: it shivers and looks around, jumps at lightning, and glows faintly in a pool of
   light on the plaza.
 
+**Sun and moon.** The sun rises low on the left at the real sunrise for the date (worked out
+for about 40 degrees north), crosses the sky and sets red on the right. The moon is up from a
+little after sunset until a little before dawn and shows its real phase. Hover over either one for
+a caption (rise and set times, or the phase and how much is lit); click it and it glows, and the
+droplet looks up at it. The light on everything comes from whichever is up.
+
+**Freezing.** The droplet starts the morning clear and liquid, frosts over in patches through
+the day, is frozen solid by night and thaws at dawn. Frozen, it wobbles less.
+
+**Tree.** A little decorated tree with presents, lights and a star stands behind the droplet,
+inside a candy-cane fence. Nothing goes inside the fence: the droplet stops at it, and food and
+poop never land there.
+
 The looks and hours are `LOOKS` and `SCHEDULE` in `web/ocean.js`. `?tod=night` (or morning, day,
 evening) fixes a look in a preview. `?capture` stops the render loop so that `captureFrame(dt)`
 renders frame by frame for video. The clips in `media/` were made that way and are not committed. In a browser preview, `droplet.do('dance')` plays any animation, and
