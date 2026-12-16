@@ -142,19 +142,25 @@ fn skyQ(d0 : vec3f, clouds : bool) -> vec3f {
     let off = d - m * dot(d, m);
     let uv = vec2f(dot(off, rt), dot(off, up)) / R;
     let r2 = dot(uv, uv);
-    let halo = exp(-max(sqrt(r2) - 1.0, 0.0) * 2.2) * 0.12 * (1.0 + 2.0 * S.orbs.z);
     let illum = 0.5 - 0.5 * cos(S.moonD.w * 6.2831853);
+    let dark = 1.0 - smoothstep(0.05, 0.4, dot(c, vec3f(0.3, 0.5, 0.2)));   // how dark the sky behind it is
     if (dot(d, m) > 0.0) {
-      c += vec3f(0.75, 0.82, 0.8) * halo * illum * S.orbs.x * above;
+      // A soft glow around it, only worth seeing in a dark sky.
+      let halo = exp(-max(sqrt(r2) - 1.0, 0.0) * 3.0) * (0.05 + 0.12 * S.orbs.z) * illum * dark;
+      c += vec3f(0.8, 0.86, 0.92) * halo * S.orbs.x * above;
       if (r2 < 1.0) {
         let n = vec3f(uv, sqrt(1.0 - r2));
         let th = S.moonD.w * 6.2831853;
         let L = vec3f(sin(th), 0.0, -cos(th));
-        let lit = smoothstep(-0.04, 0.06, dot(n, L));
-        let seas = 0.78 + 0.22 * smoothstep(0.35, 0.65, vnoise(uv * 2.6 + 3.0)) - 0.08 * vnoise(uv * 9.0);
-        let mc = vec3f(0.93, 0.95, 0.9) * seas * (lit * (1.1 + 0.5 * S.orbs.z) + 0.05);
-        let edge = smoothstep(1.0, 0.9, r2);
-        c = mix(c, mc, edge * S.orbs.x * above * (0.22 + 0.78 * lit));   // the unlit side is only a faint earthshine
+        let lit = smoothstep(-0.1, 0.16, dot(n, L));
+        // Grey seas, a little speckle, and one bright rayed crater low on the face.
+        let mare = smoothstep(0.48, 0.66, vnoise(uv * 1.7 + 11.0) * 0.65 + vnoise(uv * 3.4 + 2.0) * 0.35);
+        let alb = 1.0 - 0.32 * mare - 0.08 * vnoise(uv * 13.0) + 0.18 * smoothstep(0.13, 0.0, length(uv - vec2f(-0.22, -0.58)));
+        let mc = vec3f(1.0, 0.98, 0.93) * alb;
+        let edge = smoothstep(1.0, 0.9, r2) * S.orbs.x * above;
+        // The lit part brightens the sky behind it; the unlit side is only a faint earthshine on a dark sky.
+        c = mix(c, c * 0.3 + mc * (1.05 + 0.4 * S.orbs.z), lit * edge);
+        c = mix(c, mc * 0.05, (1.0 - lit) * edge * 0.7 * dark);
       }
     }
   }
@@ -416,8 +422,24 @@ fn faceE(lp : vec3f, expr : f32) -> vec4f {
       if (v < topv && v > bot) { col = MOUTH; a = 1.0; if (v < bot + 0.4 * depth * (1.0 - mu * mu)) { col = vec3f(1.0, 0.55, 0.66); } }
     }
     if (expr > 5.5 && expr < 6.5) {                                // blep: tongue out below the smile
-      let tq = vec2f((u - 0.04) / 0.05, (v - (mv - depth * 0.8)) / 0.05);
-      if (length(tq) < 1.0 && tq.y < 0.3) { col = vec3f(1.0, 0.5, 0.62); a = 1.0; }
+      // A rounded tongue hanging from the mouth: its tip sways and it stretches a little, with a rim, a groove and a shine.
+      let tt = S.cam.w;
+      let w = 0.044;
+      let len = 0.085 * (1.0 + 0.1 * sin(tt * 6.0));
+      let p0 = vec2f(0.035, mv - depth * 0.45);
+      let p1 = vec2f(0.035 + 0.022 * sin(tt * 8.5) + 0.008 * sin(tt * 13.0), p0.y - len + w);
+      let pq = vec2f(u, v) - p0; let ba = p1 - p0;
+      let h = clamp(dot(pq, ba) / dot(ba, ba), 0.0, 1.0);
+      let wd = w * (1.0 + 0.12 * h);                       // a touch wider toward the tip
+      let dd = length(pq - ba * h) - wd;
+      if (dd < 0.0 && v < p0.y + 0.004) {
+        let across = (u - mix(p0.x, p1.x, h)) / wd;        // -1..1 across the tongue
+        var tc = mix(vec3f(0.86, 0.3, 0.42), vec3f(1.0, 0.52, 0.62), smoothstep(0.0, -0.012, dd));
+        tc *= 1.0 - 0.22 * smoothstep(0.16, 0.0, abs(across)) * smoothstep(0.0, 0.25, h) * (1.0 - smoothstep(0.75, 1.0, h));   // the groove
+        tc += vec3f(0.22) * smoothstep(0.35, 0.0, length(vec2f(across + 0.4, (h - 0.7) * 2.2)));                         // a wet shine
+        tc *= 0.75 + 0.25 * smoothstep(0.0, 0.3, h);       // shadowed where it leaves the mouth
+        col = tc; a = 1.0;
+      }
     }
   }
   return vec4f(col, a * step(0.0, lp.z));
@@ -566,6 +588,21 @@ struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1)
     let rim = clamp(0.5 - (f + 0.12) / e * 0.5, 0.0, 1.0);
     col = mix(vec3f(1.0), vec3f(1.0, 0.32, 0.5), rim);
     col += vec3f(0.4) * smoothstep(0.5, 0.0, length(p - vec2f(-0.45, 0.45)));
+  } else if (i.ka.x > 3.5) {   // a sleepy "z"
+    let q = i.q;
+    let bars = max(step(abs(q.y - 0.55), 0.11), step(abs(q.y + 0.55), 0.11)) * step(abs(q.x), 0.5);
+    let dg = abs(q.x * 0.9 - q.y * 0.9) / 1.27;
+    let diag = step(dg, 0.12) * step(abs(q.y), 0.56);
+    a = clamp(max(bars, diag), 0.0, 1.0) * 0.9;
+    col = vec3f(0.85, 0.92, 1.0);
+  } else if (i.ka.x > 2.5) {   // an excited "!": red with a white outline
+    let q = i.q;
+    let t = clamp((q.y + 0.05) / 0.85, 0.0, 1.0);
+    let bar = length(vec2f(q.x, q.y - clamp(q.y, -0.05, 0.8))) - mix(0.11, 0.2, t);
+    let dot2 = length(q - vec2f(0.0, -0.55)) - 0.15;
+    let dd = min(bar, dot2);
+    a = smoothstep(0.15, 0.11, dd);
+    col = mix(vec3f(1.0), vec3f(0.95, 0.15, 0.2), smoothstep(0.06, 0.02, dd));
   } else if (i.ka.x > 1.5) {   // eyes in the dark: a glowing slit with a soft halo
     let e = length(i.q * vec2f(1.0, 2.4));
     let core = smoothstep(0.42, 0.18, e);
@@ -909,6 +946,41 @@ function treeMesh() {
   }
   return new Float32Array(out);
 }
+function nestMesh() {
+  // A round nest of woven twigs with a straw floor, a dusting of snow on the rim. Local: centre on the plaza top.
+  const out = [], rand = mulberry32(7);
+  const put = (p, n, c, st = [-1, 0]) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
+  const tube = (p0, p1, r, col, snow = 0) => {
+    const ax = norm([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
+    const u = norm(cross(ax, Math.abs(ax[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), v = cross(ax, u), K = 6;
+    for (let k = 0; k < K; k++) {
+      const a0 = k / K * Math.PI * 2, a1 = (k + 1) / K * Math.PI * 2;
+      const N = (a) => [u[0] * Math.cos(a) + v[0] * Math.sin(a), u[1] * Math.cos(a) + v[1] * Math.sin(a), u[2] * Math.cos(a) + v[2] * Math.sin(a)];
+      const P = (p, a) => { const n = N(a); return [p[0] + n[0] * r, p[1] + n[1] * r, p[2] + n[2] * r]; };
+      for (const [p, a] of [[p0, a0], [p1, a0], [p1, a1], [p0, a0], [p1, a1], [p0, a1]]) put(P(p, a), N(a), col, [-1, snow]);
+    }
+  };
+  const browns = [[0.42, 0.28, 0.16], [0.52, 0.36, 0.2], [0.34, 0.22, 0.13], [0.6, 0.45, 0.28]];
+  for (let k = 0; k < 170; k++) {   // twigs wound round the rim, stacked into a low bowl
+    const a = rand() * Math.PI * 2, y = 0.04 + Math.pow(rand(), 0.8) * 0.4, R = 0.92 + 0.22 * rand() - (0.44 - y) * 0.15;
+    const len = 0.45 + rand() * 0.4, tilt = (rand() - 0.5) * 0.5, lean = (rand() - 0.5) * 0.3;
+    const c = [Math.cos(a) * R, y, Math.sin(a) * R], t = [-Math.sin(a), tilt, Math.cos(a)], rr = [Math.cos(a) * lean, 0, Math.sin(a) * lean];
+    const dir = norm([t[0] + rr[0], t[1], t[2] + rr[2]]);
+    tube([c[0] - dir[0] * len / 2, c[1] - dir[1] * len / 2, c[2] - dir[2] * len / 2], [c[0] + dir[0] * len / 2, c[1] + dir[1] * len / 2, c[2] + dir[2] * len / 2], 0.022 + rand() * 0.016, browns[k % 4], y > 0.3 ? 0.8 : 0);
+  }
+  for (let k = 0; k < 60; k++) {   // straw on the floor
+    const a = rand() * Math.PI * 2, R = Math.sqrt(rand()) * 0.85, len = 0.3 + rand() * 0.3, b2 = rand() * Math.PI;
+    const c = [Math.cos(a) * R, 0.05, Math.sin(a) * R], dir = [Math.cos(b2), 0.05, Math.sin(b2)];
+    tube([c[0] - dir[0] * len / 2, c[1], c[2] - dir[2] * len / 2], [c[0] + dir[0] * len / 2, c[1] + 0.02, c[2] + dir[2] * len / 2], 0.012, [0.86, 0.72, 0.42]);
+  }
+  for (let k = 0; k < 24; k++) {   // the floor itself
+    const a0 = k / 24 * Math.PI * 2, a1 = (k + 1) / 24 * Math.PI * 2;
+    put([0, 0.035, 0], [0, 1, 0], [0.72, 0.58, 0.34]); put([Math.cos(a1) * 0.95, 0.035, Math.sin(a1) * 0.95], [0, 1, 0], [0.72, 0.58, 0.34]); put([Math.cos(a0) * 0.95, 0.035, Math.sin(a0) * 0.95], [0, 1, 0], [0.72, 0.58, 0.34]);
+  }
+  return new Float32Array(out);
+}
+// The nest in the back right corner: the droplet sleeps there, and food and poop never land in it.
+const NEST = { x: 4.3, z: -4.3, r: 1.15 };
 // Where the tree stands on the plaza, and its fence's radius: nothing goes inside.
 const TREE = { x: -0.6, z: -4.6, fence: 1.6 };
 const outsideTree = (x, z, m = 0) => Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
@@ -1107,6 +1179,7 @@ async function main() {
   const plaza = plazaMesh(CFG.plaza, CFG.plazaTop, -4);
   const plazaV = upload(plaza.v, GPUBufferUsage.VERTEX), plazaI = upload(plaza.i, GPUBufferUsage.INDEX);
   const poopM = poopMesh(), foodM = foodMesh(), treeM = treeMesh();
+  const nestM = nestMesh(), nestV = upload(nestM, GPUBufferUsage.VERTEX), nestIB = upload(new Float32Array([NEST.x, CFG.plazaTop, NEST.z, 1, 0.4, 1, 0, 0]), GPUBufferUsage.VERTEX);
   const treeV = upload(treeM, GPUBufferUsage.VERTEX), treeIB = upload(new Float32Array([TREE.x, CFG.plazaTop, TREE.z, 1, 0, 1, 0, 0]), GPUBufferUsage.VERTEX);
   const poopV = upload(poopM, GPUBufferUsage.VERTEX), foodV = upload(foodM, GPUBufferUsage.VERTEX);
   const MAXP = 8, MAXF = 4, MAXFX = 160;
@@ -1490,7 +1563,7 @@ async function main() {
   // ---------------- pet care: hunger, mood, food, poop
   const HOUR = 3600 * 1000;
   const pet = { hunger: 0.35, happy: 0.75, poops: [], foods: [], fx: [], nextPoop: 0, saveAt: 0 };
-  const spot = (m = 1) => { for (;;) { const s = [rnd(-P + m, P - m), rnd(-P + m, P - m)]; if (outsideTree(s[0], s[1], 0.5)) return s; } };
+  const spot = (m = 1) => { for (;;) { const s = [rnd(-P + m, P - m), rnd(-P + m, P - m)]; if (outsideTree(s[0], s[1], 0.5) && Math.hypot(s[0] - NEST.x, s[1] - NEST.z) > NEST.r + 0.5) return s; } };
   function addFx(kind, x, y, z, n, spread, size, rise, dur) {
     for (let i = 0; i < n; i++) pet.fx.push({ kind, x: x + rnd(-spread, spread), y: y + rnd(-spread, spread) * 0.5, z: z + rnd(-spread, spread), size: size * rnd(0.7, 1.2), rise: rise * rnd(0.7, 1.3), dur: dur * rnd(0.8, 1.2), t0: clock + rnd(0, 0.25) });
   }
@@ -1675,7 +1748,7 @@ async function main() {
     const t = (CFG.plazaTop - cam.pos[1]) / d[1], m = P - 0.7;
     b.gotoTarget = pushOutOfTree(clamp(cam.pos[0] + d[0] * t, -m, m), clamp(cam.pos[2] + d[2] * t, -m, m), 0.75);
     addFx(1, b.gotoTarget[0], CFG.plazaTop + 0.1, b.gotoTarget[1], 3, 0.15, 0.12, 0.3, 0.6);
-    startAct('goto');
+    startAct(b.act && b.act.name === 'nap' && b.act.phase === 1 ? 'wakeUp' : 'goto');
   };
   if (!hosted) addEventListener('click', (e) => window.petGoto(e.clientX, e.clientY));   // browser preview
 
@@ -1710,8 +1783,24 @@ async function main() {
     spin: { start(a) { b.expr = 1; a.phase = 0; b.yawT = faceCamera(); },
       update(a) { if (a.phase === 0 && !b.air && b.crouch <= 0) { hop(b.x + rnd(-0.3, 0.3), b.z + rnd(-0.3, 0.3), true); b.pending.dx *= 0.3; a.phase = 1; }
         if (b.air) b.spin += 13 * (1 / 60); if (a.phase === 1 && !b.air && b.crouch <= 0 && a.t > 0.5) { b.spin = 0; return true; } return a.t > 4; } },
-    nap: { start(a) { a.dur = rnd(6, 11); b.expr = 2; b.yawT = faceCamera(); },
-      update(a) { b.syT = 0.86 + 0.04 * Math.sin(a.t * 1.6); b.leanX = 0.06; if (a.t > a.dur && night < 0.5) { b.leanX = 0; b.expr = 0; return true; } return a.t > a.dur * 3; } },
+    // Sleep: walk to the nest, settle facing you, and sleep 30 s to 2 min.
+    nap: { start(a) { a.dur = rnd(30, 120); a.phase = 0; a.wait = 0; b.expr = 0; },
+      update(a, dt) {
+        if (a.phase === 0) {
+          if (b.air || b.crouch > 0) return false;
+          if (Math.hypot(NEST.x - b.x, NEST.z - b.z) < 0.2) { a.phase = 1; a.t0 = a.t; a.zAt = a.t + 2; b.expr = 2; b.mouthT = 0.2; return false; }
+          a.wait -= dt; if (a.wait <= 0) { hop(NEST.x, NEST.z); a.wait = rnd(0.12, 0.35); }
+          return a.t > 25;   // could not get there
+        }
+        b.yawT = faceCamera(); b.expr = 2;
+        b.syT = 0.84 + 0.04 * Math.sin((a.t - a.t0) * 1.6); b.leanX = 0.05;
+        if (a.t > a.zAt) { a.zAt = a.t + rnd(1.4, 2.2); addFx(4, b.x + cam.right[0] * 0.5, b.y + 1.15 * SZ, b.z + cam.right[2] * 0.5, 1, 0.05, 0.16, 0.9, 2.4); }
+        if (a.t - a.t0 > a.dur) { b.leanX = 0; b.expr = 0; b.svy += 2.5; return true; }
+        return false;
+      } },
+    // Woken by a click: a startled "!", a bounce, then off to the spot, happily.
+    wakeUp: { start(a) { b.expr = 3; b.mouthT = 1; b.leanX = 0; b.yawT = faceCamera(); b.svy += 5; addFx(3, b.x, b.y + 1.3 * SZ, b.z, 1, 0, 0.34, 0.35, 1.2); },
+      update(a) { if (a.t > 0.35 && !a.hopped && !b.air) { a.hopped = true; hop(b.x, b.z); } if (a.t > 0.6) b.expr = 1; if (a.t > 1.0 && !b.air) { startAct('goto'); } return false; } },
     swim: { start(a) { const ang = rnd(0, Math.PI * 2); a.out = [Math.cos(ang) * (P + 2.2), Math.sin(ang) * (P + 2.2)]; a.back = [Math.cos(ang) * (P - 1.4), Math.sin(ang) * (P - 1.4)]; a.phase = 0; b.expr = 1; },
       update(a) {
         if (b.air || b.crouch > 0) return false;
@@ -1737,6 +1826,10 @@ async function main() {
         return (a.done && a.t - a.done > 0.8) || a.t > 15; } },
     eat: { start(a) { a.food = null; a.chew = -1; b.expr = 3; },
       update(a) {
+        if (a.food && a.food.eaten >= 0 && clock - a.food.eaten < 1.15) {   // stay on it, chewing, until it is all gone
+          b.syT = 0.9 + 0.08 * Math.abs(Math.sin(a.t * 9)); b.mouthT = 0.4 + 0.6 * Math.abs(Math.sin(a.t * 9)); b.expr = 1;
+          return false;
+        }
         if (!a.food || a.food.eaten >= 0) {
           const left = pet.foods.filter((f) => f.eaten < 0);
           if (!left.length) { b.expr = 1; b.mouthT = 1; return a.chew >= 0 && a.t - a.chew > 1.6; }
@@ -1744,7 +1837,10 @@ async function main() {
         }
         const f = a.food;
         if (!f.landed) { b.yawT = Math.atan2(f.x - b.x, f.z - b.z); return false; }
-        if (toward(a, f.x, f.z, 0.75)) {   // chomp
+        if (toward(a, f.x, f.z, 0.75)) {
+          if (b.air || b.crouch > 0) return false;
+          if (Math.hypot(f.x - b.x, f.z - b.z) > 0.12) { hop(f.x, f.z); return false; }   // the last little hop lands right on it
+          // chomp
           b.yawT = Math.atan2(f.x - b.x, f.z - b.z); f.eaten = clock; a.chew = a.t;
           pet.hunger = clamp(pet.hunger - 0.4, 0, 1); pet.happy = clamp(pet.happy + 0.1, 0, 1);
           if (!pet.nextPoop) pet.nextPoop = Date.now() + rnd(12, 35) * 60 * 1000;   // what goes in...
@@ -1788,7 +1884,7 @@ async function main() {
   }
   startAct('idle');
   onOrb = (which) => { if (b.present && !b.air && b.act && !['eat', 'goto'].includes(b.act.name)) { b.act = { name: 'skyGaze', t: 0, which, dir: which === 'sun' ? sky.sun : sky.moon }; LIB.skyGaze.start(b.act); } };
-  onStrike = () => { if (b.present && !b.air && b.act && !['eat', 'petted', 'goto'].includes(b.act.name)) setTimeout(() => startAct('surprised'), 120); };
+  onStrike = () => { if (b.present && !b.air && b.act && !['eat', 'petted', 'goto', 'nap', 'wakeUp'].includes(b.act.name)) setTimeout(() => startAct('surprised'), 120); };
   // ---- Travelling between screens (the native host tells each page where the droplet is) ----
   function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
   function project(x, y, z) { const m = cam.vp; const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w]; }
@@ -1961,6 +2057,7 @@ async function main() {
     sp.setPipeline(oceanPipe); sp.setIndexBuffer(oceanI, 'uint32'); sp.drawIndexed(oi.length);
     if (b.present) {   // the pet's things
       sp.setPipeline(petPipe); sp.setVertexBuffer(0, treeV); sp.setVertexBuffer(1, treeIB); sp.draw(treeM.length / 11, 1);
+      sp.setVertexBuffer(0, nestV); sp.setVertexBuffer(1, nestIB); sp.draw(nestM.length / 11, 1);
       let n = 0;
       for (const p of pet.poops) { if (n >= MAXP) break; const k = p.clean >= 0 ? Math.max(0, 1 - (clock - p.clean) / 0.45) : Math.min(1, (clock - p.t0) / 0.35);
         poopInst.set([p.x, CFG.plazaTop, p.z, 0.34 * k * p.s, p.yaw, 1 + 0.06 * Math.sin(clock * 2 + p.yaw * 5), 0, 0], n++ * 8); }

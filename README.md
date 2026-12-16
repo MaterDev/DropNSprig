@@ -29,6 +29,11 @@ droplet looks up at it. The light on everything comes from whichever is up.
 **Freezing.** The droplet starts the morning clear and liquid, frosts over in patches through
 the day, is frozen solid by night and thaws at dawn. Frozen, it wobbles less.
 
+**Nest.** A twig nest in the back right corner is the only place it sleeps. It walks there, settles
+in facing you, and sleeps for 30 seconds to 2 minutes with little z's floating up. Click a spot while
+it sleeps and it wakes with a startled "!", bounces, and hurries over, happily. Food and poop never
+land in the nest. When it eats, it hops right onto the peppermint and stays there until it is gone.
+
 **Tree.** A little decorated tree with presents, lights and a star stands behind the droplet,
 inside a candy-cane fence. Nothing goes inside the fence: the droplet stops at it, and food and
 poop never land there.
