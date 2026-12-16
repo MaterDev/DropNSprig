@@ -16,6 +16,19 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const MODEL = (window.MODELS || {})[q.get('model') || (window.WALLPAPER && window.WALLPAPER.model) || 'droplet-hero']
   || (window.MODELS || {})['droplet-hero'];
 
+// Patches of snow lying on the grass of the plaza: centre x, z and radius. The shader draws them with
+// ragged edges; grass tufts are not planted inside them.
+const SNOW_PATCHES = (() => { const r = mulberry32(31), out = [];
+  for (let k = 0; k < 11; k++) out.push([(r() * 2 - 1) * 5.6, (r() * 2 - 1) * 5.6, 0.7 + r() * 1.3]);
+  return out; })();
+// The two characters' looks (styles.js); the chosen keys persist with the pet's state.
+const STYLE = { d: 'ocean', h: 'elf',
+  drop() { const S = window.STYLES && window.STYLES.droplet; return (S && (S[this.d] || S.ocean)) || { color: [0.5, 0.78, 0.98], deep: [0.18, 0.47, 0.84], wings: [1, 0.93, 0.62] }; },
+  helper() { const S = window.STYLES && window.STYLES.helper; return (S && (S[this.h] || S.elf)) || { body: [0.22, 0.62, 0.3], trim: [0.86, 0.2, 0.22], metal: [0.8, 0.82, 0.84], visor: [0.06, 0.09, 0.1], eyes: [0.45, 1, 0.8], hat: [0.16, 0.5, 0.24], hatBand: [0.95, 0.94, 0.9], bulb: [1, 0.84, 0.3] }; } };
+// Battle screen effects: one full-screen effect at a time (mode, start, length, strength, colour),
+// cinematic bars, camera shake and a zoom punch. The composite pass draws the full-screen part.
+//   modes: 1 colour flash, 2 tidal wave wipe, 3 frost, 4 electric flicker, 5 speed lines, 6 pink charm, 7 battle-start wipe
+const SFX = { mode: 0, t0: -99, dur: 1, amt: 0, col: [1, 1, 1], bars: 0, barsT: 0, shake: 0, punch: 0 };
 const CFG = {
   // world
   plaza: 6.5,            // plaza half-size, metres
@@ -95,6 +108,7 @@ struct Scene {
   sunD     : vec4f,   // the sun's disc: direction, how much is above the horizon
   moonD    : vec4f,   // the moon's disc: direction, phase (0 new, 0.5 full)
   orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, unused
+  bot      : vec4f,   // the robot helper: base x, y, z, shown (0 or 1)
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -301,29 +315,43 @@ fn checker(p : vec2f, dx : vec2f, dy : vec2f) -> f32 {
   let i = 2.0 * (abs(fract((p - 0.5 * w) * 0.5) - 0.5) - abs(fract((p + 0.5 * w) * 0.5) - 0.5)) / w;
   return 0.5 - 0.5 * i.x * i.y;
 }
+const SNOWP = array<vec3f, ${SNOW_PATCHES.length}>(${SNOW_PATCHES.map(([x, z, r]) => `vec3f(${x.toFixed(3)}, ${z.toFixed(3)}, ${r.toFixed(3)})`).join(', ')});
+fn snowAt(p : vec2f) -> f32 {
+  var s = 0.0;
+  for (var k = 0; k < ${SNOW_PATCHES.length}; k++) {
+    let c = SNOWP[k];
+    let d = length(p - c.xy) / c.z + (vnoise(p * 1.6 + f32(k) * 7.1) - 0.5) * 0.55 + (vnoise(p * 5.0) - 0.5) * 0.15;
+    s = max(s, smoothstep(1.0, 0.82, d));
+  }
+  return s;
+}
 @fragment fn fs(i : VO) -> @location(0) vec4f {
   let n = normalize(i.n);
-  let cp = i.wp.xz / ${CFG.tile.toFixed(3)};
-  let ch = checker(cp, dpdx(cp), dpdy(cp));
   let top = n.y > 0.5;
   let L = S.sun.xyz;
   let skyL = 0.72 + 0.28 * n.y;
   let lit = skyL * 0.8 + 0.35 * max(dot(n, L), 0.0);
-  var base = mix(vec3f(0.79, 0.805, 0.82), vec3f(0.93, 0.935, 0.94), ch);
-  // Edge: a slightly brighter rim, softer light toward the middle of the plaza.
+  let gp = i.wp.xz;
+  // Grass: two greens mottled by noise, dry tips here and there, fine streaks for the blades.
+  var grass = mix(vec3f(0.2, 0.4, 0.15), vec3f(0.36, 0.58, 0.22), fbm3(gp * 0.35));
+  grass = mix(grass, vec3f(0.55, 0.62, 0.3), smoothstep(0.62, 0.92, vnoise(gp * 2.3)) * 0.35);
+  grass *= 0.82 + 0.3 * vnoise(gp * vec2f(31.0, 8.0)) * vnoise(gp * vec2f(9.0, 27.0) + 3.0);
   let e = S.sun.w - max(abs(i.wp.x), abs(i.wp.z));
-  base *= 0.92 + 0.08 * smoothstep(0.0, 1.2, e);
-  base += vec3f(0.05) * (1.0 - smoothstep(0.0, 0.06, e));
-  // A dusting of settled snow, thicker toward the edges and in drifts.
-  let drift = smoothstep(0.42, 0.75, fbm3(i.wp.xz * 0.5)) * 0.6 + (1.0 - smoothstep(0.0, 1.6, e)) * 0.45;
-  base = mix(base, vec3f(0.97, 0.98, 1.0), clamp(drift, 0.0, 0.8));
-  // Droplet's soft shadow: wider and lighter the higher it is.
+  // Snow lies in patches, and along the rim.
+  let snow = clamp(max(snowAt(gp), (1.0 - smoothstep(0.0, 0.5 + 0.5 * vnoise(gp * 2.0), e)) * 0.85), 0.0, 1.0);
+  let snowC = vec3f(0.95, 0.97, 1.0) * (0.9 + 0.1 * vnoise(gp * 7.0)) - vec3f(0.06, 0.04, 0.0) * (1.0 - smoothstep(0.0, 0.25, snow));
+  var base = mix(grass, snowC, snow);
+  // Soft shadows under the droplet and the helper: wider and lighter the higher they are.
   let bd = i.wp.xz - S.blob.xz;
   let sr = 0.32 * S.faceB.w * 1.6 + S.blob.w * 0.25;
-  let shadow = 0.32 * exp(-dot(bd, bd) / (sr * sr)) / (1.0 + S.blob.w * 1.2);
-  // Sides: pale stone, darker and wet near the waterline.
-  let side = mix(vec3f(0.72, 0.76, 0.8), vec3f(0.5, 0.58, 0.64), smoothstep(0.2, -0.4, i.wp.y));
-  var col = select(side * (0.75 + 0.25 * max(dot(n, L), 0.0) + 0.15), base * lit * (1.0 - shadow), top);
+  var shadow = 0.32 * exp(-dot(bd, bd) / (sr * sr)) / (1.0 + S.blob.w * 1.2);
+  let rd = i.wp.xz - S.bot.xz;
+  shadow += 0.3 * S.bot.w * exp(-dot(rd, rd) / 0.2) / (1.0 + max(S.bot.y - S.camFwd.w, 0.0) * 2.0);
+  // Sides: a lip of turf, then earth, darker and wet near the waterline.
+  var side = mix(vec3f(0.4, 0.28, 0.18), vec3f(0.24, 0.17, 0.12), smoothstep(0.2, -0.6, i.wp.y));
+  side *= 0.85 + 0.25 * vnoise(vec2f(i.wp.x + i.wp.z, i.wp.y) * vec2f(3.0, 14.0));
+  side = mix(side, mix(grass, snowC, snow * 0.7), smoothstep(S.camFwd.w - 0.16, S.camFwd.w - 0.06, i.wp.y));
+  var col = select(side * (0.75 + 0.25 * max(dot(n, L), 0.0) + 0.15), base * lit * (1.0 - min(shadow, 0.6)), top);
   // At night the stage keeps a little light: a warm pool around the droplet and a cool rim on the edges.
   let pool = exp(-dot(i.wp.xz - S.blob.xz, i.wp.xz - S.blob.xz) / 7.0);
   let rim = exp(-max(e, 0.0) * 4.0) * 0.6 + exp(-max(e, 0.0) * 0.6) * 0.08;
@@ -528,7 +556,14 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let L = S.sun.xyz;
   var base = i.col;
   var gloss = 0.0;
-  if (i.st.x < -1.5) {   // fairy lights: they glow, brighter in the dark, and twinkle
+  if (i.st.x < -3.5) {   // glowing feathers: lit like a soft lamp, warmest at the root, a bright rim
+    let nn = normalize(i.n);
+    let v = normalize(S.cam.xyz - i.wp);
+    let rim = pow(1.0 - abs(dot(nn, v)), 2.0);
+    return vec4f(i.col * (0.92 + 0.22 * abs(dot(nn, S.sun.xyz))) + vec3f(1.0, 0.93, 0.75) * (rim * 0.35 + 0.08 * i.st.y), 1.0);
+  }
+  if (i.st.x < -2.5) { gloss = 0.7; }   // the robot's shell: plain colour, a little shine
+  else if (i.st.x < -1.5) {   // fairy lights: they glow, brighter in the dark, and twinkle
     let tw = 0.65 + 0.35 * sin(S.cam.w * 2.2 + i.st.y);
     return vec4f(fogged(i.col * (0.9 + 0.5 * S.sunC.w), i.wp) + i.col * tw * (0.25 + 1.1 * S.deepC.w), 1.0);
   }
@@ -564,14 +599,53 @@ const WGSL_PET = WGSL_PROPS + /* wgsl */`
 }
 `;
 
+// The robot's parts, the droplet's horns and anything else carried or jointed: props shading, each
+// instance placed by its own matrix.
+const WGSL_PART = WGSL_PROPS + /* wgsl */`
+@vertex fn vsMat(@location(0) p : vec3f, @location(1) n : vec3f, @location(2) c : vec3f, @location(3) st : vec2f,
+                 @location(4) m0 : vec4f, @location(5) m1 : vec4f, @location(6) m2 : vec4f, @location(7) m3 : vec4f) -> VO {
+  let M = mat4x4f(m0, m1, m2, m3);
+  let w = (M * vec4f(p, 1.0)).xyz;
+  var o : VO; o.wp = w; o.pos = S.viewProj * vec4f(w, 1.0); o.n = (M * vec4f(n, 0.0)).xyz; o.col = c; o.st = st; return o;
+}
+`;
+
+// Grass tufts on the plaza: three blades each, swaying in the wind and pressed aside by the droplet and the helper.
+const WGSL_GRASS = WGSL_SCENE + /* wgsl */`
+struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1) t : f32, @location(2) tone : f32 };
+@vertex fn vs(@builtin(vertex_index) vi : u32, @location(0) g : vec4f) -> VO {
+  let blade = f32(vi / 3u); let corner = vi % 3u;
+  let ang = g.w * 6.2831 + blade * 2.1;
+  let dir = vec2f(cos(ang), sin(ang));
+  let h = g.z * (0.8 + 0.2 * fract(g.w * 7.0 + blade * 0.37));
+  let side = select(select(0.0, 1.0, corner == 1u), -1.0, corner == 0u);
+  let up = select(0.0, 1.0, corner == 2u);
+  var p = vec3f(g.x, S.camFwd.w, g.y) + vec3f(-dir.y, 0.0, dir.x) * side * 0.03 + vec3f(dir.x, 0.0, dir.y) * blade * 0.02;
+  // Wind sway, plus a push away from the droplet and the helper when they are close.
+  let sway = sin(S.cam.w * 1.6 + g.x * 0.4 + g.y * 0.3 + g.w * 6.0) * 0.07 + 0.05;
+  var push = vec2f(0.0);
+  let db = vec2f(g.x, g.y) - S.blob.xz; push += normalize(db + 1e-4) * 0.3 * exp(-dot(db, db) / 0.35);
+  let dr = vec2f(g.x, g.y) - S.bot.xz; push += normalize(dr + 1e-4) * 0.22 * S.bot.w * exp(-dot(dr, dr) / 0.3);
+  p += vec3f(dir.x * 0.25 + sway + push.x, 1.0, dir.y * 0.25 + push.y) * h * up;
+  var o : VO; o.wp = p; o.pos = S.viewProj * vec4f(p, 1.0); o.t = up; o.tone = fract(g.w * 13.0); return o;
+}
+@fragment fn fs(i : VO) -> @location(0) vec4f {
+  let L = S.sun.xyz;
+  var col = mix(vec3f(0.12, 0.28, 0.1), mix(vec3f(0.42, 0.66, 0.26), vec3f(0.62, 0.7, 0.34), i.tone * 0.5), i.t);
+  col *= 0.75 + 0.35 * max(L.y, 0.0) + 0.1 * i.t;
+  return vec4f(fogged(col, i.wp), 1.0);
+}
+`;
+
 // Hearts and sparkles: camera-facing sprites.
 const WGSL_FX = WGSL_SCENE + /* wgsl */`
-struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1) ka : vec2f };
+struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1) ka : vec2f, @location(2) kv : vec2f };
 @vertex fn vs(@builtin(vertex_index) vi : u32, @location(0) i0 : vec4f, @location(1) i1 : vec4f) -> VO {
   var corners = array<vec2f, 6>(vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1), vec2f(-1,1), vec2f(1,-1), vec2f(1,1));
   let c = corners[vi];
-  let w = i0.xyz + (S.camRight.xyz * c.x + S.camUp.xyz * c.y) * i0.w;
-  var o : VO; o.pos = S.viewProj * vec4f(w, 1.0); o.q = c; o.ka = i1.xy; return o;
+  let sx = select(1.0, i1.w, i1.w > 0.0);   // width scale (wings beat by narrowing)
+  let w = i0.xyz + (S.camRight.xyz * c.x * sx + S.camUp.xyz * c.y) * i0.w;
+  var o : VO; o.pos = S.viewProj * vec4f(w, 1.0); o.q = c; o.ka = i1.xy; o.kv = i1.zw; return o;
 }
 @fragment fn fs(i : VO) -> @location(0) vec4f {
   var col = vec3f(1.0); var a = 0.0;
@@ -585,6 +659,60 @@ struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1)
     let rim = clamp(0.5 - (f + 0.12) / e * 0.5, 0.0, 1.0);
     col = mix(vec3f(1.0), vec3f(1.0, 0.32, 0.5), rim);
     col += vec3f(0.4) * smoothstep(0.5, 0.0, length(p - vec2f(-0.45, 0.45)));
+  } else if (i.ka.x > 11.5) {  // a music note (the helper's beeps)
+    let q = i.q;
+    let head = length((q - vec2f(-0.25, -0.5)) * vec2f(1.0, 1.4)) - 0.3;
+    let stem = max(abs(q.x - 0.03) - 0.07, abs(q.y - 0.1) - 0.62);
+    let flag = max(abs(q.y - 0.62 + (q.x - 0.05) * 0.6) - 0.1, max(-(q.x - 0.03), q.x - 0.45));
+    let dd = min(head, min(stem, flag));
+    a = smoothstep(0.05, 0.0, dd);
+    col = mix(vec3f(0.5, 1.0, 0.8), vec3f(1.0, 0.85, 0.4), i.kv.x);
+  } else if (i.ka.x > 10.5) {  // a shield bubble: a bright rim
+    let r = length(i.q);
+    a = (smoothstep(0.72, 0.95, r) * smoothstep(1.0, 0.95, r) + 0.12 * smoothstep(1.0, 0.0, r)) * 1.4;
+    col = vec3f(0.55, 0.95, 1.0);
+  } else if (i.ka.x > 9.5) {   // a snowball, shaded as a little sphere
+    let r = length(i.q);
+    a = smoothstep(1.0, 0.85, r);
+    col = vec3f(0.97, 0.98, 1.0) * (0.75 + 0.3 * (0.5 - 0.5 * i.q.y + 0.3 * i.q.x));
+  } else if (i.ka.x > 8.5) {   // a bubble
+    let r = length(i.q);
+    a = smoothstep(1.0, 0.88, r) * (0.3 + 0.7 * smoothstep(0.6, 0.95, r)) + 0.8 * smoothstep(0.3, 0.0, length(i.q - vec2f(-0.35, 0.4)));
+    col = vec3f(0.7, 0.9, 1.0);
+  } else if (i.ka.x > 7.5) {   // an electric zap: a jagged bolt
+    let y = i.q.y;
+    let xj = 0.35 * (fract(sin(floor(y * 4.0 + i.kv.x * 9.0) * 12.9) * 43758.5) - 0.5) + 0.15 * sin(y * 9.0);
+    let dd = abs(i.q.x - xj);
+    a = smoothstep(0.12, 0.0, dd) + 0.5 * smoothstep(0.45, 0.0, dd);
+    col = mix(vec3f(1.0, 0.95, 0.5), vec3f(1.0), smoothstep(0.08, 0.0, dd));
+  } else if (i.ka.x > 6.5) {   // a ring shockwave
+    let r = length(i.q);
+    a = smoothstep(0.7, 0.9, r) * smoothstep(1.0, 0.9, r) * 1.5;
+    col = select(vec3f(0.6, 0.85, 1.0), vec3f(1.0, 0.85, 0.5), i.kv.x > 0.5);
+  } else if (i.ka.x > 5.5) {   // a puff: grey smoke, white snow, or blue water (kv.x)
+    let r = length(i.q);
+    let lump = r + 0.12 * sin(atan2(i.q.y, i.q.x) * 5.0 + i.kv.x * 3.0);
+    a = smoothstep(1.0, 0.55, lump) * 0.85;
+    col = select(select(vec3f(0.32, 0.3, 0.32), vec3f(0.97, 0.98, 1.0), i.kv.x > 0.5), vec3f(0.55, 0.8, 1.0), i.kv.x > 1.5);
+  } else if (i.ka.x > 4.5) {   // a glowing wing (kv.x: -1 left, 1 right)
+    var q = i.q * 1.45; q.x *= i.kv.x;   // feathers sweep outward (+x); scaled so the tips stay inside the quad
+    let root = vec2f(-0.78, -0.18);
+    var dd = 1e3; var seam = 1e3;
+    for (var k = 0; k < 5; k++) {   // five long feathers fanning out and up from the root
+      let ang = radians(62.0 - f32(k) * 21.0);
+      let dir = vec2f(cos(ang), sin(ang));
+      let len = 1.62 - f32(k) * 0.2;
+      let p = q - root;
+      let al = dot(p, dir); let ac = dot(p, vec2f(-dir.y, dir.x));
+      let u = clamp(al / len, 0.0, 1.0);
+      let wdt = 0.25 * (1.0 - 0.5 * u * u);
+      let f = length(vec2f(max(abs(al - len * 0.5) - len * 0.5, 0.0), ac)) - wdt;
+      seam = min(seam, abs(ac) + 0.6 * (1.0 - u));
+      dd = min(dd, f);
+    }
+    dd = min(dd, length((q - vec2f(-0.42, 0.12)) * vec2f(1.0, 1.5)) - 0.42);   // the soft coverts at the shoulder
+    a = smoothstep(0.04, -0.02, dd) * (0.78 + 0.22 * smoothstep(0.0, 0.08, seam)) + 0.25 * smoothstep(0.3, 0.0, dd);
+    col = mix(vec3f(1.0, 0.86, 0.55), vec3f(1.0, 0.98, 0.9), smoothstep(0.0, -0.12, dd));
   } else if (i.ka.x > 3.5) {   // a sleepy "z"
     let q = i.q;
     let bars = max(step(abs(q.y - 0.55), 0.11), step(abs(q.y + 0.55), 0.11)) * step(abs(q.x), 0.5);
@@ -593,7 +721,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1)
     a = clamp(max(bars, diag), 0.0, 1.0) * 0.9;
     col = vec3f(0.85, 0.92, 1.0);
   } else if (i.ka.x > 2.5) {   // an excited "!": red with a white outline
-    let q = i.q;
+    let q = i.q * 1.3;   // the shape spans about 1.15, so it is drawn smaller to fit inside its quad
     let t = clamp((q.y + 0.05) / 0.85, 0.0, 1.0);
     let bar = length(vec2f(q.x, q.y - clamp(q.y, -0.05, 0.8))) - mix(0.11, 0.2, t);
     let dot2 = length(q - vec2f(0.0, -0.55)) - 0.15;
@@ -651,13 +779,66 @@ const WGSL_COMPOSITE = /* wgsl */`
 struct CU { viewport : vec2f, flash : f32, _pad0 : f32, lensAb : f32, grain : f32, glow : f32, time : f32,
   tint : vec4f,    // colour tint rgb, exposure
   look : vec4f,    // saturation, contrast, vignette, frost on the glass (0 to 1)
-  lift : vec4f };  // added haze rgb, unused
+  lift : vec4f,    // added haze rgb, unused
+  sfxA : vec4f,    // battle screen effect: mode, progress 0..1, strength, time
+  sfxB : vec4f };  // its colour rgb, cinematic bars 0..1
 @group(0) @binding(0) var<uniform> U : CU;
 @group(0) @binding(1) var sceneTex : texture_2d<f32>;
 @group(0) @binding(4) var samp : sampler;
 fn fh(p : vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.103)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
 fn fn2(p : vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(fh(i), fh(i + vec2f(1, 0)), u.x), mix(fh(i + vec2f(0, 1)), fh(i + vec2f(1, 1)), u.x), u.y); }
+// Full-screen battle effects, drawn over the graded image.
+fn battleFx(c0 : vec3f, uv : vec2f, l : f32) -> vec3f {
+  var col = c0;
+  let m = U.sfxA.x; let k = U.sfxA.y; let A = U.sfxA.z; let t = U.sfxA.w; let C = U.sfxB.rgb;
+  let asp = U.viewport.x / U.viewport.y;
+  let cc = (uv - 0.5) * vec2f(asp, 1.0);
+  let rad = length(cc); let ang = atan2(cc.y, cc.x);
+  let fade = smoothstep(0.0, 0.08, k) * (1.0 - smoothstep(0.7, 1.0, k));
+  if (m > 0.5 && m < 1.5) {          // a colour flash that fades out
+    col = mix(col, C, A * pow(1.0 - k, 2.0));
+  } else if (m < 2.5 && m > 1.5) {   // a tidal wave sweeps across the screen, left to right
+    let front = -0.25 + k * 1.6 + 0.04 * sin(uv.y * 18.0 + t * 6.0) + 0.03 * sin(uv.y * 41.0 - t * 9.0);
+    let inside = smoothstep(front, front - 0.05, uv.x) * smoothstep(front - 0.9, front - 0.55, uv.x);
+    let foam = smoothstep(0.035, 0.0, abs(uv.x - front)) * (0.6 + 0.4 * fn2(uv * vec2f(30.0, 90.0) + t * 4.0));
+    let wob = sin(uv.y * 30.0 + t * 8.0 + uv.x * 12.0) * 0.012 * inside;
+    let under = textureSampleLevel(sceneTex, samp, clamp(uv + vec2f(wob, wob * 0.6), vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+    col = mix(col, mix(under, vec3f(0.15, 0.45, 0.85), 0.55) * vec3f(0.85, 0.95, 1.15), inside * A);
+    col = mix(col, vec3f(0.95, 0.98, 1.0), foam * A);
+  } else if (m < 3.5 && m > 2.5) {   // frost: an icy blue rim that crystallises in and melts
+    let rim = smoothstep(0.35, 0.95, rad + (fn2(cc * 9.0) - 0.5) * 0.25) * fade * A;
+    let cr = pow(1.0 - abs(fn2(vec2f(ang * 18.0, rad * 30.0)) * 2.0 - 1.0), 8.0);
+    col = mix(col, vec3f(0.82, 0.92, 1.0) + cr * 0.2, rim * 0.85);
+    col = mix(col, col * vec3f(0.85, 0.95, 1.2), fade * A * 0.6);
+  } else if (m < 4.5 && m > 3.5) {   // electricity: yellow flicker and negative frames
+    let beat = fract(k * 7.0);
+    let neg = step(beat, 0.16) * (1.0 - k);
+    col = mix(col, vec3f(1.0) - col * vec3f(0.6, 0.6, 1.0), neg * A * 0.85);
+    col += vec3f(1.0, 0.9, 0.3) * fade * A * 0.25 * (0.5 + 0.5 * sin(t * 90.0));
+    let bolt = smoothstep(0.012, 0.0, abs(uv.x - 0.5 - 0.15 * sin(uv.y * 23.0 + floor(t * 20.0) * 3.1) * fn2(vec2f(uv.y * 8.0, floor(t * 20.0)))));
+    col = mix(col, vec3f(1.0, 0.97, 0.7), bolt * neg * A);
+  } else if (m < 5.5 && m > 4.5) {   // speed lines rushing in from the edges
+    let lines = step(0.72, fn2(vec2f(ang * 70.0, t * 22.0))) * smoothstep(0.32, 0.8, rad);
+    col = mix(col, C, lines * fade * A * 0.85);
+    col = mix(col, col * 0.75, smoothstep(0.4, 1.0, rad) * fade * A * 0.5);
+  } else if (m < 6.5 && m > 5.5) {   // charm: a pink haze with soft glints
+    let glint = step(0.985, fn2(uv * vec2f(60.0 * asp, 60.0) + floor(t * 6.0) * 7.0));
+    col = mix(col, col * vec3f(1.15, 0.85, 1.0) + vec3f(0.2, 0.05, 0.12), fade * A);
+    col += glint * fade * A * vec3f(1.0, 0.8, 0.9);
+    col = mix(col, vec3f(1.0, 0.75, 0.88), smoothstep(0.45, 1.0, rad) * fade * A * 0.6);
+  } else if (m > 6.5) {              // the battle starts: dark diagonal stripes close in, a white flash, and they open again
+    let cover = 1.0 - abs(k * 2.0 - 1.0);
+    let band = fract((uv.x * asp + uv.y) * 5.0 + (uv.x * 0.0));
+    let shut = step(band, cover * 1.15);
+    col = mix(col, vec3f(0.04, 0.05, 0.08), shut * A);
+    col = mix(col, vec3f(1.0), smoothstep(0.42, 0.5, k) * (1.0 - smoothstep(0.5, 0.62, k)) * A);
+  }
+  // Cinematic bars while a battle is on.
+  let bar = U.sfxB.w * 0.075;
+  col = mix(col, vec3f(0.02, 0.02, 0.03), step(uv.y, bar) + step(1.0 - bar, uv.y));
+  return col;
+}
 @vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
@@ -713,6 +894,7 @@ fn fn2(p : vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (
   col += U.lift.rgb;
   col *= 1.0 - U.look.z * dot(c, c) * 1.6;
   col += U.flash * vec3f(0.5, 0.55, 0.68) * (0.35 + 0.65 * l);
+  col = battleFx(col, uv0, l);
   let n = fract(sin(dot(pos.xy + vec2f(U.time * 61.0, U.time * 37.0), vec2f(12.9898, 78.233))) * 43758.5453);
   col += (n - 0.5) * U.grain;
   col = clamp(col, vec3f(0.0), vec3f(1.0));
@@ -932,6 +1114,131 @@ function nestMesh() {
 }
 // The nest in the back right corner: the droplet sleeps there, and food and poop never land in it.
 const NEST = { x: 4.3, z: -4.3, r: 1.15 };
+// ---- Mesh kit for jointed parts: every vertex is position, normal, colour, and two shading values
+// (st.x = -3 a plain shiny shell, -2 a glowing light, -1 plain matt).
+function meshKit() {
+  const out = [];
+  const put = (p, n, c, st) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
+  const kit = {
+    out,
+    // An ellipsoid centred at c with radii r.
+    blob(c, r, col, st = [-3, 0], U = 16, V = 10) {
+      const P = (i, j) => { const u = i / U * Math.PI * 2, v = j / V * Math.PI - Math.PI / 2;
+        const d = [Math.cos(v) * Math.cos(u), Math.sin(v), Math.cos(v) * Math.sin(u)];
+        return [[c[0] + d[0] * r[0], c[1] + d[1] * r[1], c[2] + d[2] * r[2]], norm([d[0] / r[0], d[1] / r[1], d[2] / r[2]])]; };
+      for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) { const a = P(i, j), b2 = P(i + 1, j), cc = P(i + 1, j + 1), d = P(i, j + 1); for (const q of [a, b2, cc, a, cc, d]) put(q[0], q[1], col, st); }
+    },
+    // A solid of revolution around y: profile [[radius, y], ...] from bottom to top; colour by height.
+    lathe(prof, colAt, st = [-3, 0], U = 24) {
+      for (let k = 0; k < prof.length - 1; k++) {
+        const [r0, y0] = prof[k], [r1, y1] = prof[k + 1];
+        const dn = norm([y1 - y0, -(r1 - r0)]);   // outward normal in the profile plane
+        for (let i = 0; i < U; i++) {
+          const a0 = i / U * Math.PI * 2, a1 = (i + 1) / U * Math.PI * 2;
+          const P = (r, y, a) => [Math.cos(a) * r, y, Math.sin(a) * r], N = (a) => [Math.cos(a) * dn[0], dn[1], Math.sin(a) * dn[0]];
+          const c = colAt((y0 + y1) / 2);
+          for (const [r, y, a] of [[r0, y0, a0], [r1, y1, a0], [r1, y1, a1], [r0, y0, a0], [r1, y1, a1], [r0, y0, a1]]) put(P(r, y, a), N(a), c, st);
+        }
+      }
+    },
+    // A tapering tube along a list of points with matching radii.
+    tube(pts, radii, col, st = [-3, 0], K = 10) {
+      for (let k = 0; k < pts.length - 1; k++) {
+        const p0 = pts[k], p1 = pts[k + 1];
+        const ax = norm([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
+        const u = norm(cross(ax, Math.abs(ax[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), v = cross(ax, u);
+        for (let i = 0; i < K; i++) {
+          const a0 = i / K * Math.PI * 2, a1 = (i + 1) / K * Math.PI * 2;
+          const N = (a) => [u[0] * Math.cos(a) + v[0] * Math.sin(a), u[1] * Math.cos(a) + v[1] * Math.sin(a), u[2] * Math.cos(a) + v[2] * Math.sin(a)];
+          const P = (p, r, a) => { const n = N(a); return [p[0] + n[0] * r, p[1] + n[1] * r, p[2] + n[2] * r]; };
+          for (const [p, r, a] of [[p0, radii[k], a0], [p1, radii[k + 1], a0], [p1, radii[k + 1], a1], [p0, radii[k], a0], [p1, radii[k + 1], a1], [p0, radii[k], a1]]) put(P(p, r, a), N(a), col, st);
+        }
+      }
+    },
+  };
+  return kit;
+}
+// The robot helper, in parts, coloured by a style from styles.js. Units are metres; it faces +z.
+// body: hover base to shoulders (pivot on the ground); head: pivot at the neck; eye: one eye at its centre;
+// arm: pivot at the shoulder, hanging down.
+function botMeshes(st) {
+  const body = meshKit();
+  body.lathe([[0, 0.1], [0.15, 0.1], [0.23, 0.15], [0.27, 0.26], [0.275, 0.33], [0.26, 0.43], [0.2, 0.52], [0.1, 0.56], [0, 0.565]],
+    (y) => (y > 0.27 && y < 0.34) ? st.trim : st.body);
+  body.tube([[0, 0.095, 0], [0, 0.1, 0]], [0.16, 0.16], st.eyes, [-2, 0], 20);            // thruster glow underneath
+  body.blob([0, 0.09, 0], [0.13, 0.025, 0.13], st.eyes, [-2, 0]);
+  body.blob([0, 0.41, 0.245], [0.045, 0.045, 0.03], st.bulb, [-2, 1.5]);                   // chest light
+  for (const x of [-0.07, 0.07]) body.blob([x, 0.2, 0.235], [0.025, 0.025, 0.02], st.trim); // two buttons
+  const head = meshKit();
+  head.blob([0, 0.2, 0], [0.25, 0.2, 0.23], st.body, [-3, 0], 20, 12);
+  head.blob([0, 0.2, 0.115], [0.2, 0.125, 0.13], st.visor, [-3, 0], 18, 10);              // visor
+  for (const sx of [-1, 1]) {                                                               // pointed elf ears
+    const ear = [[0.22 * sx, 0.2, -0.01], [0.32 * sx, 0.26, -0.03], [0.41 * sx, 0.34, -0.06], [0.46 * sx, 0.4, -0.08]];
+    head.tube(ear, [0.07, 0.055, 0.03, 0.004], st.body);
+  }
+  head.tube([[0, 0.335, 0], [0, 0.37, 0]], [0.215, 0.215], st.hatBand, [-1, 0], 22);        // hat band
+  head.blob([0, 0.355, 0], [0.225, 0.035, 0.225], st.hatBand, [-1, 0]);
+  const hp = [], hr = [];
+  for (let k = 0; k <= 24; k++) { const t = k / 24; hp.push([0, 0.37 + 0.42 * t - 0.12 * t * t, -0.34 * t * t]); hr.push(0.2 * (1 - t) + 0.012); }
+  head.tube(hp, hr, st.hat, [-1, 0], 16);                                                    // a long hat, flopping back
+  head.blob(hp[24], [0.06, 0.06, 0.06], st.bulb, [-2, 0.7]);                                 // its glowing bulb
+  for (const sx of [-1, 1]) head.tube([[0.1 * sx, 0.36, 0.13], [0.2 * sx, 0.355, 0.1]], [0.012, 0.012], st.hatBand, [-1, 0], 6);
+  const eye = meshKit();
+  eye.blob([0, 0, 0], [0.045, 0.06, 0.02], st.eyes, [-2, 0.3], 12, 8);
+  const arm = meshKit();
+  arm.blob([0, 0, 0], [0.055, 0.055, 0.055], st.body);
+  arm.tube([[0, 0, 0], [0, -0.12, 0], [0, -0.23, 0]], [0.033, 0.03, 0.03], st.metal);
+  arm.blob([0, -0.27, 0], [0.065, 0.06, 0.065], st.metal);
+  arm.blob([0, -0.22, 0], [0.045, 0.02, 0.045], st.trim);                                     // a cuff
+  return { body: new Float32Array(body.out), head: new Float32Array(head.out), eye: new Float32Array(eye.out), arm: new Float32Array(arm.out) };
+}
+// A feathered wing for the droplet (model units; its height is 1). Root at the origin; it spreads out
+// along +x and up, and curls back (-z) toward the tips, so it has depth from every side.
+function wingMesh(col) {
+  const out = [], tip = col.map((v) => v * 0.5 + 0.5);
+  const put = (p, n, c, u) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], -4, u);
+  const curl = (x, y) => -0.16 * (x * x + 0.3 * y * y);   // how far back the surface bends
+  const feather = (ang, len, wid, lift) => {
+    const dir = [Math.cos(ang), Math.sin(ang)], side = [-dir[1], dir[0]], N = 10;
+    const P = (u, s) => { const w = wid * (1 - 0.55 * u * u) * (u > 0.85 ? Math.sqrt(Math.max(0, 1 - ((u - 0.85) / 0.15) ** 2)) : 1);
+      const x = dir[0] * len * u + side[0] * w * s, y = dir[1] * len * u + side[1] * w * s + lift;
+      return [x, y, curl(x, y) - 0.012 * Math.abs(s)]; };
+    for (let k = 0; k < N; k++) {
+      const u0 = k / N, u1 = (k + 1) / N, c0 = col.map((v, i) => v + (tip[i] - v) * u0), c1 = col.map((v, i) => v + (tip[i] - v) * u1);
+      const q = [[P(u0, -1), c0, u0], [P(u1, -1), c1, u1], [P(u1, 1), c1, u1], [P(u0, -1), c0, u0], [P(u1, 1), c1, u1], [P(u0, 1), c0, u0]];
+      const a = q[0][0], b2 = q[1][0], c = q[2][0];
+      const cr = cross([b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+      const n = Math.hypot(...cr) > 1e-9 ? norm(cr) : [0, 0, 1];   // the rounded tip closes to a point
+      for (const [pp, cc, u] of q) put(pp, n, cc, u);
+      for (const [pp, cc, u] of q.slice().reverse()) put([pp[0], pp[1], pp[2] - 0.01], n.map((v) => -v), cc, u);   // the back face
+    }
+  };
+  for (let k = 0; k < 6; k++) feather((70 - k * 19) * Math.PI / 180, 0.78 - k * 0.07, 0.075, 0.02 * k);
+  for (let k = 0; k < 4; k++) feather((58 - k * 22) * Math.PI / 180, 0.4 - k * 0.04, 0.085, 0.06);   // coverts over the shoulder
+  return new Float32Array(out);
+}
+// A devil horn for the droplet: base at the origin, curling out and up (in the droplet's model units).
+function hornMesh() {
+  const k = meshKit(), pts = [], rad = [];
+  for (let i = 0; i <= 8; i++) { const t = i / 8; pts.push([0.05 * t + 0.03 * t * t, 0.2 * t, 0.02 * t]); rad.push(0.055 * (1 - t) + 0.004); }
+  k.tube(pts, rad, [0.85, 0.12, 0.14]);
+  return new Float32Array(k.out);
+}
+// Sprig's charging station, in the back left corner of the plaza (the nest has the back right).
+// yaw turns it so its post is at the back and the pad faces the camera.
+const STATION = { x: -4.2, z: -4.1, r: 0.62, yaw: 0.11 };
+function stationMesh(st) {
+  const k = meshKit(), dark = [0.28, 0.31, 0.34];
+  k.lathe([[0, 0], [0.62, 0], [0.62, 0.05], [0.56, 0.085], [0, 0.085]], () => dark, [-3, 0], 32);              // the pad
+  k.lathe([[0.4, 0.086], [0.47, 0.086], [0.47, 0.095], [0.4, 0.095]], () => st.eyes, [-2, 0], 32);              // its glowing ring
+  k.lathe([[0, 0.087], [0.14, 0.087], [0.14, 0.092], [0, 0.092]], () => st.body, [-3, 0], 20);                 // the centre spot
+  k.tube([[0, 0.05, -0.56], [0, 0.85, -0.56]], [0.07, 0.06], st.body, [-3, 0], 14);                              // the post
+  k.blob([0, 0.88, -0.56], [0.11, 0.11, 0.11], st.trim);
+  k.blob([0, 0.88, -0.48], [0.055, 0.055, 0.04], st.bulb, [-2, 0]);                                              // its charge light
+  k.tube([[0, 0.55, -0.5], [0, 0.55, -0.42]], [0.05, 0.05], st.eyes, [-2, 0], 10);                               // a plug socket
+  for (const [x, y] of [[-0.02, 0.33], [0.03, 0.25], [-0.01, 0.25], [0.02, 0.17]]) k.blob([x, y, -0.495], [0.02, 0.035, 0.01], st.bulb, [-2, 0]);   // a bolt
+  return new Float32Array(k.out);
+}
 // Where the tree stands on the plaza, and its fence's radius: nothing goes inside.
 const TREE = { x: -0.6, z: -4.6, fence: 1.6 };
 const outsideTree = (x, z, m = 0) => Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
@@ -1063,7 +1370,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 544, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 560, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -1114,6 +1421,20 @@ async function main() {
       { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }, { shaderLocation: 5, offset: 16, format: 'float32x4' }] }] },
     fragment: { module: petMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
+  const partMod = device.createShaderModule({ code: WGSL_PART });
+  const partPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: partMod, entryPoint: 'vsMat', buffers: [
+      { arrayStride: 44, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' }, { shaderLocation: 3, offset: 36, format: 'float32x2' }] },
+      { arrayStride: 64, stepMode: 'instance', attributes: [0, 1, 2, 3].map((k) => ({ shaderLocation: 4 + k, offset: k * 16, format: 'float32x4' })) }] },
+    fragment: { module: partMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
+  const grassMod = device.createShaderModule({ code: WGSL_GRASS });
+  const grassPipe = device.createRenderPipeline({ layout: sceneLayout,
+    vertex: { module: grassMod, entryPoint: 'vs', buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }] }] },
+    fragment: { module: grassMod, entryPoint: 'fs', targets: [{ format: SC_FMT }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: ds, multisample: ms });
   const fxMod = device.createShaderModule({ code: WGSL_FX });
   const fxPipe = device.createRenderPipeline({ layout: sceneLayout,
     vertex: { module: fxMod, entryPoint: 'vs', buffers: [
@@ -1133,7 +1454,31 @@ async function main() {
   const nestM = nestMesh(), nestV = upload(nestM, GPUBufferUsage.VERTEX), nestIB = upload(new Float32Array([NEST.x, CFG.plazaTop, NEST.z, 1, 0.4, 1, 0, 0]), GPUBufferUsage.VERTEX);
   const treeV = upload(treeM, GPUBufferUsage.VERTEX), treeIB = upload(new Float32Array([TREE.x, CFG.plazaTop, TREE.z, 1, 0, 1, 0, 0]), GPUBufferUsage.VERTEX);
   const poopV = upload(poopM, GPUBufferUsage.VERTEX), foodV = upload(foodM, GPUBufferUsage.VERTEX);
-  const MAXP = 8, MAXF = 4, MAXFX = 160;
+  // Grass tufts: scattered over the plaza, but not in the snow, the tree's fence or the nest.
+  const tufts = [];
+  { const r = mulberry32(5), m = CFG.plaza - 0.3;
+    for (let k = 0; tufts.length < 2600 * 4 && k < 20000; k++) {
+      const x = (r() * 2 - 1) * m, z = (r() * 2 - 1) * m;
+      if (SNOW_PATCHES.some(([sx, sz, sr]) => Math.hypot(x - sx, z - sz) < sr * 0.98)) continue;
+      if (!outsideTree(x, z, 0.12) || Math.hypot(x - NEST.x, z - NEST.z) < NEST.r + 0.05 || Math.hypot(x - STATION.x, z - STATION.z) < STATION.r + 0.05) continue;
+      tufts.push(x, z, 0.09 + r() * 0.13, r());
+    } }
+  const tuftN = tufts.length / 4, tuftV = upload(new Float32Array(tufts), GPUBufferUsage.VERTEX);
+  // The helper's parts and the droplet's horns, placed by matrices each frame (up to 12 at once).
+  const hornV = upload(hornMesh(), GPUBufferUsage.VERTEX), hornN = hornMesh().length / 11;
+  let wingV, wingN;
+  function buildWing() { const m = wingMesh(STYLE.drop().wings.map((v) => v * 0.95)); if (wingV) wingV.destroy(); wingV = upload(m, GPUBufferUsage.VERTEX); wingN = m.length / 11; }
+  buildWing();
+  let botM, botV;
+  function buildBot() {
+    botM = botMeshes(STYLE.helper());
+    for (const v of Object.values(botV || {})) v.destroy();
+    botM.station = stationMesh(STYLE.helper());
+    botV = Object.fromEntries(Object.entries(botM).map(([k, a]) => [k, upload(a, GPUBufferUsage.VERTEX)]));
+  }
+  buildBot();
+  const partInst = new Float32Array(16 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const MAXP = 8, MAXF = 4, MAXFX = 280;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
   const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const poopIB = mkInst(poopInst), foodIB = mkInst(foodInst), fxIB = mkInst(fxInst);
@@ -1188,7 +1533,7 @@ async function main() {
   const compPipe = device.createRenderPipeline({ layout: 'auto',
     vertex: { module: compMod, entryPoint: 'vs' }, fragment: { module: compMod, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'triangle-list' } });
-  const compU = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const compU = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
   let dpr = 1, msaaTex, depthTex, sceneTex, compBg;
@@ -1402,10 +1747,15 @@ async function main() {
       saverCam[0] += (b.x - saverCam[0]) * (1 - Math.exp(-dt * 0.4)); saverCam[1] += (b.z - saverCam[1]) * (1 - Math.exp(-dt * 0.4));
       T = [CFG.camTarget[0] * 0.5 + saverCam[0] * 0.5, CFG.camTarget[1], CFG.camTarget[2] * 0.5 + saverCam[1] * 0.5];
     }
+    if (SFX.bars > 0.01) {   // during a battle the camera leans in on the arena
+      const k = SFX.bars;
+      T = [T[0] + (0.6 - T[0]) * k * 0.7, T[1], T[2] + (0.3 - T[2]) * k * 0.7]; rad *= 1 - 0.22 * k; h -= 0.5 * k;
+    }
     cam.pos = [T[0] + Math.sin(yaw) * rad, h, T[2] + Math.cos(yaw) * rad];
-    const at = [T[0], T[1], T[2]];
+    const sh = SFX.shake * 0.12;   // battle hits shake the camera
+    const at = [T[0] + sh * Math.sin(t * 61), T[1] + sh * Math.sin(t * 53 + 1), T[2] + sh * Math.cos(t * 47)];
     cam.asp = innerWidth / innerHeight;
-    const fov = CFG.fovY * Math.PI / 180;
+    const fov = CFG.fovY * (1 - 0.07 * SFX.punch) * Math.PI / 180;
     cam.tan = Math.tan(fov / 2);
     const view = M4.look(cam.pos, at, [0, 1, 0]);
     cam.vp = M4.mul(M4.persp(fov, cam.asp, 0.1, 3000), view);
@@ -1498,8 +1848,8 @@ async function main() {
   // Each animation: start() then update(dt) -> true when finished.
   // ---------------- pet care: hunger, mood, food, poop
   const HOUR = 3600 * 1000;
-  const pet = { hunger: 0.35, happy: 0.75, poops: [], foods: [], fx: [], nextPoop: 0, saveAt: 0 };
-  const spot = (m = 1) => { for (;;) { const s = [rnd(-P + m, P - m), rnd(-P + m, P - m)]; if (outsideTree(s[0], s[1], 0.5) && Math.hypot(s[0] - NEST.x, s[1] - NEST.z) > NEST.r + 0.5) return s; } };
+  const pet = { hunger: 0.35, happy: 0.75, health: 1, energy: 0.8, born: Date.now(), poops: [], foods: [], fx: [], nextPoop: 0, saveAt: 0 };
+  const spot = (m = 1) => { for (;;) { const s = [rnd(-P + m, P - m), rnd(-P + m, P - m)]; if (outsideTree(s[0], s[1], 0.5) && Math.hypot(s[0] - NEST.x, s[1] - NEST.z) > NEST.r + 0.5 && Math.hypot(s[0] - STATION.x, s[1] - STATION.z) > STATION.r + 0.6) return s; } };
   function addFx(kind, x, y, z, n, spread, size, rise, dur) {
     for (let i = 0; i < n; i++) pet.fx.push({ kind, x: x + rnd(-spread, spread), y: y + rnd(-spread, spread) * 0.5, z: z + rnd(-spread, spread), size: size * rnd(0.7, 1.2), rise: rise * rnd(0.7, 1.3), dur: dur * rnd(0.8, 1.2), t0: clock + rnd(0, 0.25) });
   }
@@ -1509,9 +1859,15 @@ async function main() {
   }
   function petTick(dt) {
     const h = dt / 3600;
-    pet.hunger = clamp(pet.hunger + h / 8, 0, 1);                       // empty to starving in about 8 hours
-    pet.happy = clamp(pet.happy - h * (1 / 14 + 0.06 * pet.poops.filter((p) => p.clean < 0).length + (pet.hunger > 0.8 ? 0.15 : 0)), 0, 1);
-    if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; if (b.act && !b.air) startAct('poop'); }
+    const dirty = pet.poops.filter((p) => p.clean < 0).length;
+    pet.hunger = clamp(pet.hunger + h / 4, 0, 1);                       // empty to starving in about 4 hours
+    pet.happy = clamp(pet.happy - h * (1 / 10 + 0.06 * dirty + (pet.hunger > 0.8 ? 0.15 : 0) + (pet.health < 0.4 ? 0.2 : 0)), 0, 1);
+    // Energy: a long day's play drains it, and sleep in the nest fills it again.
+    pet.energy = clamp(pet.energy + (asleep() ? dt / 90 : -dt / (25 * 60) * (b.air ? 1.5 : 1)), 0, 1);
+    // Health drifts toward what its care deserves: fed, clean and rested.
+    const hT = clamp(1 - 0.9 * Math.max(0, pet.hunger - 0.6) / 0.4 - 0.12 * dirty - (pet.energy < 0.12 ? 0.25 : 0), 0.05, 1);
+    pet.health = clamp(pet.health + (hT - pet.health) * dt / (hT < pet.health ? 900 : 400), 0, 1);
+    if (pet.nextPoop && Date.now() > pet.nextPoop && !battle.on) { pet.nextPoop = 0; if (b.act && !b.air) startAct('poop'); }
     for (const f of pet.foods) {   // food falls and bounces onto the plaza
       if (f.landed) continue;
       f.vy -= G * dt; f.y += f.vy * dt; f.spin += dt * 4;
@@ -1524,13 +1880,16 @@ async function main() {
     if (clock > pet.saveAt) { pet.saveAt = clock + 15; savePet(); }
   }
   function savePet() {
-    post({ pet: { hunger: pet.hunger, happy: pet.happy, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, savedAt: Date.now() } });
+    post({ pet: { hunger: pet.hunger, happy: pet.happy, health: pet.health, energy: pet.energy, born: pet.born, style: { droplet: STYLE.d, helper: STYLE.h }, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, savedAt: Date.now() } });
   }
   window.petRestore = (s) => {
     if (!s) return;
     const hrs = clamp((Date.now() - (s.savedAt || Date.now())) / HOUR, 0, 48);
-    pet.hunger = clamp((s.hunger ?? 0.35) + hrs / 8, 0, 1);
-    pet.happy = clamp((s.happy ?? 0.75) - hrs / 14 - hrs * 0.06 * (s.poops || []).length, 0, 1);
+    pet.hunger = clamp((s.hunger ?? 0.35) + hrs / 4, 0, 1);
+    pet.happy = clamp((s.happy ?? 0.75) - hrs / 10 - hrs * 0.06 * (s.poops || []).length, 0, 1);
+    pet.health = clamp(s.health ?? 1, 0.3, 1); pet.energy = clamp((s.energy ?? 0.8) + hrs * 0.3, 0, 1);   // it naps while you are away
+    pet.born = s.born || pet.born;
+    if (s.style) { setStyle('droplet', s.style.droplet, true); setStyle('helper', s.style.helper, true); }
     pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(...pushOutOfTree(x, z, 0.5)));   // older saves may sit where the tree now stands
     pet.nextPoop = s.nextPoop || 0;
     if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
@@ -1545,9 +1904,9 @@ async function main() {
     }
     pet.foods.push({ x, y: 7, z, vy: 0, spin: rnd(0, 6), landed: false, eaten: -1 });
     b.expr = 3; b.mouthT = 1; b.yawT = Math.atan2(x - b.x, z - b.z);
-    setTimeout(() => startAct('eat'), 500);
+    setTimeout(() => { if (!battle.on) startAct('eat'); }, 500);
   };
-  window.petPet = () => { if (b.present) startAct('petted'); };
+  window.petPet = () => { if (b.present && !battle.on) startAct('petted'); };
   // The saver's routine: every so often it is fed, petted, or poops and is cleaned up after.
   let autoAt = 8, cleanAt = 0;
   function saverTick() {
@@ -1568,105 +1927,129 @@ async function main() {
     pet.happy = clamp(pet.happy + 0.08 * dirty.length, 0, 1);
     startAct('relieved'); savePet();
   };
-  // ---- The on-screen pet panel (bottom left of the droplet's screen). The wallpaper gets no mouse
-  // events, so the host forwards desktop clicks to petGoto, which checks the panel first.
-  const panel = document.createElement('div');
-  panel.dataset.testid = 'pet-panel';
-  panel.innerHTML = `
+  // ---- The stats bar: always open along the top of the droplet's screen, under the menu bar. The
+  // wallpaper gets no mouse events, so the host forwards desktop clicks to petGoto, which checks the bar first.
+  const ICON = {
+    feed: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#fff" stroke="#c8202c" stroke-width="1.5"/><path d="M12 12 L12 3 A9 9 0 0 1 18.4 5.6 Z M12 12 L21 12 A9 9 0 0 1 18.4 18.4 Z M12 12 L12 21 A9 9 0 0 1 5.6 18.4 Z M12 12 L3 12 A9 9 0 0 1 5.6 5.6 Z" fill="#d9232f"/></svg>',
+    pet: '<svg viewBox="0 0 24 24"><path d="M12 20.5 C5 15.5 2.5 12 2.5 8.6 A4.6 4.6 0 0 1 12 6.4 A4.6 4.6 0 0 1 21.5 8.6 C21.5 12 19 15.5 12 20.5 Z" fill="#ff5277"/></svg>',
+    clean: '<svg viewBox="0 0 24 24"><path d="M12 2 L13.6 9.4 L21 11 L13.6 12.6 L12 20 L10.4 12.6 L3 11 L10.4 9.4 Z" fill="#f2b632"/><path d="M19 15 L19.7 17.3 L22 18 L19.7 18.7 L19 21 L18.3 18.7 L16 18 L18.3 17.3 Z" fill="#7cc4f0"/></svg>',
+    battle: '<svg viewBox="0 0 24 24"><path d="M4 3 L13 12 L11 14 L2 5 V3 Z M20 3 L11 12 L13 14 L22 5 V3 Z" fill="#7a8a99"/><path d="M5 15 L9 19 L7 21 L3 17 Z M19 15 L15 19 L17 21 L21 17 Z" fill="#c8902c"/></svg>' };
+  const STATS = [['mood', 'Mood'], ['food', 'Food'], ['health', 'Health'], ['energy', 'Energy'], ['clean', 'Clean']];
+  const bar = document.createElement('div');
+  bar.dataset.testid = 'stats-bar';
+  bar.innerHTML = `
     <style>
-      [data-testid=pet-panel] { position: fixed; left: 22px; top: 50%; transform: translateY(-50%);
-        display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 26px;
-        font: 600 12px/1.2 -apple-system, system-ui, sans-serif; color: #1f3d55;
-        background: rgba(235, 246, 255, 0.38); backdrop-filter: blur(16px) saturate(1.4);
-        -webkit-backdrop-filter: blur(16px) saturate(1.4);
-        border: 1px solid rgba(255, 255, 255, 0.55);
-        box-shadow: 0 8px 28px rgba(25, 65, 105, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.65);
-        user-select: none; transition: opacity .6s, background .3s, padding .3s; }
-      [data-testid=pet-panel].open { background: rgba(240, 249, 255, 0.62); padding: 12px 16px 12px 10px; }
-      [data-testid=pet-panel].night { color: #d6e4e8; background: rgba(12, 22, 28, 0.5); border-color: rgba(150, 190, 200, 0.18);
+      [data-testid=stats-bar] { position: fixed; left: 18px; top: 40px; display: flex; align-items: center; gap: 14px;
+        padding: 8px 10px 8px 16px; border-radius: 22px; font: 600 11.5px/1.2 -apple-system, system-ui, sans-serif; color: #1f3d55;
+        background: rgba(240, 249, 255, 0.5); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+        border: 1px solid rgba(255, 255, 255, 0.6); box-shadow: 0 8px 28px rgba(25, 65, 105, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+        user-select: none; transition: background .6s, color .6s, opacity .6s; }
+      [data-testid=stats-bar].night { color: #d6e4e8; background: rgba(12, 22, 28, 0.55); border-color: rgba(150, 190, 200, 0.18);
         box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-      .night .pp-btn { background: rgba(40, 60, 70, 0.8); } .night .pp-act.hover .pp-btn { background: rgba(70, 95, 105, 0.95); }
-      .night .pp-bar { background: rgba(214, 228, 232, 0.14); }
-      [data-testid=pet-panel].hidden { opacity: 0; }
-      .pp-row { display: flex; align-items: center; gap: 0; transition: gap .3s; }
-      .open .pp-row { gap: 10px; }
-      .pp-more { max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; transition: max-width .35s ease, opacity .25s; }
-      .open .pp-more { max-width: 170px; opacity: 1; }
-      .pp-stat .pp-ic { width: 34px; display: grid; place-items: center; }
-      .pp-dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(255,255,255,.55); transition: background .8s; }
-      .pp-stat .pp-more { display: grid; gap: 4px; }
-      .pp-name { font-size: 11px; opacity: .8; } .pp-word { font-weight: 700; }
-      .pp-bar { width: 120px; height: 6px; border-radius: 4px; background: rgba(31, 61, 85, 0.14); overflow: hidden; }
-      .pp-fill { height: 100%; border-radius: 4px; transition: width .8s, background .8s; }
-      .pp-sep { height: 1px; margin: 2px 4px; background: rgba(31, 61, 85, 0.12); }
-      .pp-btn { position: relative; width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center;
-        background: rgba(255, 255, 255, 0.7); box-shadow: 0 2px 6px rgba(25, 65, 105, 0.16); transition: transform .12s, background .2s, opacity .2s; }
-      .pp-btn svg { width: 19px; height: 19px; }
-      .pp-act.hover .pp-btn { background: #fff; transform: scale(1.08); }
-      .pp-act.press .pp-btn { transform: scale(0.86); }
-      .pp-act.off { opacity: 0.45; }
-      .pp-badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; border-radius: 8px; padding: 0 4px;
-        background: #e2475c; color: #fff; font-size: 10px; display: grid; place-items: center; }
-      .pp-badge:empty { display: none; }
+      [data-testid=stats-bar].hidden { opacity: 0; }
+      .sb-who { display: grid; gap: 2px; min-width: 118px; }
+      .sb-name { font-size: 13px; font-weight: 750; letter-spacing: .01em; display: flex; gap: 6px; align-items: baseline; }
+      .sb-age { font-size: 10.5px; font-weight: 600; opacity: .6; }
+      .sb-doing { font-size: 11px; font-weight: 600; opacity: .75; white-space: nowrap; }
+      .sb-stats { display: flex; gap: 10px; }
+      .sb-stat { display: grid; gap: 4px; width: 62px; }
+      .sb-lab { font-size: 10px; opacity: .7; display: flex; justify-content: space-between; }
+      .sb-track { height: 6px; border-radius: 4px; background: rgba(31, 61, 85, 0.14); overflow: hidden; }
+      .night .sb-track { background: rgba(214, 228, 232, 0.14); }
+      .sb-fill { display: block; height: 100%; border-radius: 4px; transition: width .8s, background .8s; }
+      .sb-sep { width: 1px; align-self: stretch; margin: 2px 0; background: rgba(31, 61, 85, 0.14); }
+      .night .sb-sep { background: rgba(214, 228, 232, 0.14); }
+      .sb-form { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 8px; background: rgba(255,255,255,.55); }
+      .night .sb-form { background: rgba(255,255,255,.12); }
+      .sb-form:empty { display: none; }
+      .sb-bot { display: grid; gap: 3px; min-width: 104px; }
+      .sb-batt { display: flex; gap: 6px; align-items: center; font-size: 10px; opacity: .8; }
+      .sb-batt .sb-track { width: 44px; }
+      .sb-acts { display: flex; gap: 6px; }
+      .sb-btn { position: relative; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+        background: rgba(255, 255, 255, 0.72); box-shadow: 0 2px 6px rgba(25, 65, 105, 0.16); transition: transform .12s, background .2s, opacity .2s; }
+      .night .sb-btn { background: rgba(40, 60, 70, 0.85); }
+      .sb-btn svg { width: 18px; height: 18px; }
+      .sb-btn.hover { background: #fff; transform: scale(1.1); } .night .sb-btn.hover { background: rgba(70, 95, 105, 0.95); }
+      .sb-btn.press { transform: scale(0.86); } .sb-btn.off { opacity: 0.4; }
+      .sb-tip { position: absolute; top: 38px; left: 50%; transform: translateX(-50%); font-size: 10px; white-space: nowrap; opacity: 0; transition: opacity .2s; }
+      .sb-btn.hover .sb-tip { opacity: .85; }
+      .sb-badge { position: absolute; top: -4px; right: -4px; min-width: 15px; height: 15px; border-radius: 8px; padding: 0 4px;
+        background: #e2475c; color: #fff; font-size: 9.5px; display: grid; place-items: center; }
+      .sb-badge:empty { display: none; }
+      .sb-fight { position: absolute; left: 0; top: calc(100% + 8px); display: none; align-items: center; gap: 12px; padding: 7px 14px; border-radius: 16px;
+        background: inherit; border: inherit; box-shadow: inherit; backdrop-filter: inherit; -webkit-backdrop-filter: inherit; white-space: nowrap; }
+      .sb-fight.on { display: flex; }
+      .sb-hp { display: flex; gap: 6px; align-items: center; } .sb-hp .sb-track { width: 80px; height: 7px; }
+      .sb-move { font-size: 12px; font-weight: 700; min-width: 280px; }
     </style>
-    <div class="pp-row pp-stat"><span class="pp-ic"><span class="pp-dot" data-testid="pet-panel-food-dot"></span></span>
-      <span class="pp-more"><span><span class="pp-name">Food</span> · <span class="pp-word" data-testid="pet-panel-food-word"></span></span>
-        <span class="pp-bar"><span class="pp-fill" style="display:block" data-testid="pet-panel-food"></span></span></span></div>
-    <div class="pp-row pp-stat"><span class="pp-ic"><span class="pp-dot" data-testid="pet-panel-mood-dot"></span></span>
-      <span class="pp-more"><span><span class="pp-name">Mood</span> · <span class="pp-word" data-testid="pet-panel-mood-word"></span></span>
-        <span class="pp-bar"><span class="pp-fill" style="display:block" data-testid="pet-panel-mood"></span></span></span></div>
-    <div class="pp-sep"></div>
-    <div class="pp-row pp-act" data-action="feed" data-testid="pet-panel-feed">
-      <span class="pp-btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#fff" stroke="#c8202c" stroke-width="1.5"/>
-        <path d="M12 12 L12 3 A9 9 0 0 1 18.4 5.6 Z M12 12 L21 12 A9 9 0 0 1 18.4 18.4 Z M12 12 L12 21 A9 9 0 0 1 5.6 18.4 Z M12 12 L3 12 A9 9 0 0 1 5.6 5.6 Z" fill="#d9232f"/></svg></span>
-      <span class="pp-more">Feed</span></div>
-    <div class="pp-row pp-act" data-action="pet" data-testid="pet-panel-pet">
-      <span class="pp-btn"><svg viewBox="0 0 24 24"><path d="M12 20.5 C5 15.5 2.5 12 2.5 8.6 A4.6 4.6 0 0 1 12 6.4 A4.6 4.6 0 0 1 21.5 8.6 C21.5 12 19 15.5 12 20.5 Z" fill="#ff5277"/></svg></span>
-      <span class="pp-more">Pet</span></div>
-    <div class="pp-row pp-act" data-action="clean" data-testid="pet-panel-clean">
-      <span class="pp-btn"><svg viewBox="0 0 24 24"><path d="M12 2 L13.6 9.4 L21 11 L13.6 12.6 L12 20 L10.4 12.6 L3 11 L10.4 9.4 Z" fill="#f2b632"/>
-        <path d="M19 15 L19.7 17.3 L22 18 L19.7 18.7 L19 21 L18.3 18.7 L16 18 L18.3 17.3 Z" fill="#7cc4f0"/></svg>
-        <span class="pp-badge" data-testid="pet-panel-clean-count"></span></span>
-      <span class="pp-more" data-testid="pet-panel-clean-label">Clean up</span></div>`;
-  if (!SAVER) document.body.appendChild(panel);
-  const showPanel = () => { panel.style.display = b.present && !SAVER ? '' : 'none'; };
+    <div class="sb-who"><div class="sb-name"><span data-testid="stats-bar-name">Droplet</span><span class="sb-age" data-testid="stats-bar-age"></span>
+      <span class="sb-form" data-testid="stats-bar-form"></span></div>
+      <div class="sb-doing" data-testid="stats-bar-doing"></div></div>
+    <div class="sb-stats">${STATS.map(([k, l]) => `<div class="sb-stat" data-testid="stats-bar-${k}"><span class="sb-lab"><span>${l}</span><span data-testid="stats-bar-${k}-value"></span></span>
+      <span class="sb-track"><span class="sb-fill" data-testid="stats-bar-${k}-fill"></span></span></div>`).join('')}</div>
+    <div class="sb-sep"></div>
+    <div class="sb-bot" data-testid="stats-bar-helper"><div class="sb-name" data-testid="stats-bar-helper-name">Sprig</div>
+      <div class="sb-doing" data-testid="stats-bar-helper-doing"></div>
+      <div class="sb-batt"><span>Battery</span><span class="sb-track"><span class="sb-fill" data-testid="stats-bar-helper-battery"></span></span></div></div>
+    <div class="sb-sep"></div>
+    <div class="sb-acts">${['feed', 'pet', 'clean', 'battle'].map((k) => `<span class="sb-btn" data-action="${k}" data-testid="stats-bar-${k}-button">${ICON[k]}
+      <span class="sb-tip">${k[0].toUpperCase() + k.slice(1)}</span>${k === 'clean' ? '<span class="sb-badge" data-testid="stats-bar-clean-button-count"></span>' : ''}</span>`).join('')}</div>
+    <div class="sb-fight" data-testid="stats-bar-battle">
+      <span class="sb-hp">Droplet <span class="sb-track"><span class="sb-fill" data-testid="stats-bar-battle-droplet-hp"></span></span></span>
+      <span class="sb-move" data-testid="stats-bar-battle-move"></span>
+      <span class="sb-hp"><span class="sb-track"><span class="sb-fill" data-testid="stats-bar-battle-helper-hp"></span></span> Sprig</span></div>`;
+  if (!SAVER) document.body.appendChild(bar);
+  const showPanel = () => { bar.style.display = b.present && !SAVER ? '' : 'none'; };
   showPanel();
-  const pfFood = panel.querySelector('[data-testid=pet-panel-food]'), pfMood = panel.querySelector('[data-testid=pet-panel-mood]');
-  const pfBadge = panel.querySelector('[data-testid=pet-panel-clean-count]'), pfClean = panel.querySelector('[data-action=clean]');
-  const q1 = (t) => panel.querySelector(`[data-testid=${t}]`);
-  const pfFoodDot = q1('pet-panel-food-dot'), pfMoodDot = q1('pet-panel-mood-dot'), pfFoodWord = q1('pet-panel-food-word'), pfMoodWord = q1('pet-panel-mood-word'), pfCleanLabel = q1('pet-panel-clean-label');
-  let openUntil = 0;
+  const q1 = (t) => bar.querySelector(`[data-testid=${t}]`);
   const barCol = (v) => v > 0.6 ? '#46b980' : v > 0.3 ? '#f0b43c' : '#e2475c';
+  const DOING = { idle: 'Chilling', wander: 'Wandering about', lookAround: 'Looking around', dance: 'Dancing', spin: 'Spinning', wink: 'Being cheeky',
+    giggle: 'Giggling', blep: 'Blep', skyGaze: 'Stargazing', swim: 'Swimming', surprised: 'Startled!', curious: 'Curious', goto: 'On the way',
+    eat: 'Eating', petted: 'Being petted', poop: 'Busy…', relieved: 'Relieved', shiver: 'Shivering', mope: 'Moping', travel: 'Off travelling',
+    wakeUp: 'Awake!', fly: 'Flying for joy', tantrum: 'Throwing a tantrum', stretch: 'Stretching', catchSnow: 'Catching snowflakes',
+    snuggle: 'Snuggling Sprig', feelSick: 'Feeling poorly', hide: 'Hiding behind Sprig', chase: 'Playing tag', battle: 'Battling' };
+  const BOT_DOING = { hover: 'Hovering nearby', patrol: 'On patrol', beep: 'Beeping a tune', clean: 'Cleaning up', feed: 'Fetching a snack',
+    pet: 'Giving pats', wake: 'Waking it up', guard: 'Standing guard', recharge: 'Recharging', dance: 'Dancing along', cheer: 'Cheering',
+    tag: 'Playing tag', battle: 'Battling' };
+  const ageText = () => { const h = (Date.now() - pet.born) / HOUR; return h < 1 ? 'newborn' : h < 48 ? `${Math.floor(h)} h old` : `${Math.floor(h / 24)} days old`; };
   let panelAt = 0;
   function panelTick() {
-    if (clock < panelAt) return; panelAt = clock + 0.08;
-    panel.classList.toggle('hidden', !b.present);
-    panel.classList.toggle('night', night > 0.5);
-    const food = 1 - pet.hunger, mood = pet.happy, n = pet.poops.filter((p) => p.clean < 0).length;
-    pfFood.style.width = (food * 100).toFixed(0) + '%'; pfFood.style.background = barCol(food);
-    pfMood.style.width = (mood * 100).toFixed(0) + '%'; pfMood.style.background = barCol(mood);
-    pfBadge.textContent = n ? String(n) : ''; pfClean.classList.toggle('off', !n);
-    pfFoodDot.style.background = barCol(food); pfMoodDot.style.background = barCol(mood);
-    pfFoodWord.textContent = pet.hunger < 0.3 ? 'Full' : pet.hunger < 0.6 ? 'Peckish' : pet.hunger < 0.8 ? 'Hungry' : 'Starving';
-    pfMoodWord.textContent = mood > 0.7 ? 'Happy' : mood > 0.45 ? 'Content' : mood > 0.25 ? 'Grumpy' : 'Sad';
-    pfCleanLabel.textContent = n ? `Clean up (${n})` : 'All clean';
-    // Opens while the pointer is over it (or near), and closes a moment after it leaves.
-    const r = panel.getBoundingClientRect();
-    if (ptr.inside && ptr.x > r.left - 16 && ptr.x < r.right + 16 && ptr.y > r.top - 16 && ptr.y < r.bottom + 16) openUntil = clock + 0.8;
-    panel.classList.toggle('open', clock < openUntil);
+    if (clock < panelAt) return; panelAt = clock + 0.1;
+    bar.classList.toggle('hidden', !b.present);
+    bar.classList.toggle('night', night > 0.5);
+    const dirty = pet.poops.filter((p) => p.clean < 0).length;
+    const v = { mood: pet.happy, food: 1 - pet.hunger, health: pet.health, energy: pet.energy, clean: clamp(1 - dirty * 0.25, 0, 1) };
+    for (const [k] of STATS) { const f = q1(`stats-bar-${k}-fill`); f.style.width = (v[k] * 100).toFixed(0) + '%'; f.style.background = barCol(v[k]);
+      q1(`stats-bar-${k}-value`).textContent = Math.round(v[k] * 100); }
+    q1('stats-bar-age').textContent = ageText();
+    const F = b.form;
+    q1('stats-bar-form').textContent = F.wings > 0.4 ? 'Overjoyed' : F.devil > 0.5 ? 'Upset' : F.sick > 0.5 ? 'Sick' : F.sleepy > 0.5 ? 'Sleepy' : b.freeze > 0.6 ? 'Frozen' : '';
+    const an = b.act ? b.act.name : 'idle';
+    q1('stats-bar-doing').textContent = an === 'nap' ? (b.act.phase === 1 ? 'Sleeping in its nest' : 'Off to bed') : (DOING[an] || an);
+    q1('stats-bar-helper-doing').textContent = BOT_DOING[bot.act.name] || bot.act.name;
+    const bf = q1('stats-bar-helper-battery'); bf.style.width = (bot.battery * 100).toFixed(0) + '%'; bf.style.background = barCol(bot.battery);
+    q1('stats-bar-clean-button-count').textContent = dirty ? String(dirty) : '';
+    q1('stats-bar-clean-button').classList.toggle('off', !dirty);
+    q1('stats-bar-battle').classList.toggle('on', battle.on || clock < battle.endAt);
+    q1('stats-bar-battle').classList.toggle('off', !battle.on);
+    q1('stats-bar-battle').querySelector('.sb-move').textContent = battle.text;
+    for (const [w, t] of [['d', 'droplet'], ['b', 'helper']]) { const f = q1(`stats-bar-battle-${t}-hp`), k = battle.hp[w] / battle.max;
+      f.style.width = (k * 100).toFixed(0) + '%'; f.style.background = barCol(k); }
+    q1('stats-bar-battle').style.opacity = battle.on ? 1 : 0.7;
     const over = ptr.inside ? document.elementFromPoint(ptr.x, ptr.y)?.closest('[data-action]') : null;   // hover, from the polled pointer
-    panel.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('hover', el === over));
+    bar.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('hover', el === over));
   }
   function panelClick(x, y) {
-    if (SAVER || !panel.isConnected) return false;
+    if (SAVER || !bar.isConnected) return false;
     const el = document.elementFromPoint(x, y);
-    if (!el || !panel.contains(el)) return false;
+    if (!el || !bar.contains(el)) return false;
     const btn = el.closest('[data-action]');
     if (btn) {
       btn.classList.add('press'); setTimeout(() => btn.classList.remove('press'), 140);
-      ({ feed: window.petFeed, pet: window.petPet, clean: window.petClean })[btn.dataset.action]();
+      ({ feed: window.petFeed, pet: window.petPet, clean: window.petClean, battle: () => window.petBattle() })[btn.dataset.action]();
     }
-    return true;   // a click anywhere on the panel never sends the droplet off
+    return true;   // a click anywhere on the bar never sends the droplet off
   }
 
   // A click on the desktop (x, y in this view's CSS pixels): on the droplet it is a pat; elsewhere it hops to that spot on the plaza.
@@ -1674,6 +2057,7 @@ async function main() {
     if (skyClick(x, y)) return;   // the sun or the moon
     if (!b.present || !cam.vp) return;
     if (panelClick(x, y)) return;
+    if (battle.on) return;   // no wandering off mid-battle
     const [hx, hy] = project(b.x, b.y + 0.7 * SZ * b.sy, b.z);
     const [ex] = project(b.x + cam.right[0] * 0.7 * SZ, b.y + 0.7 * SZ * b.sy, b.z + cam.right[2] * 0.7 * SZ);
     const sx = (hx + 1) / 2 * innerWidth, sy = (1 - hy) / 2 * innerHeight, r = Math.abs(ex - hx) / 2 * innerWidth;
@@ -1710,7 +2094,7 @@ async function main() {
       update(a) { b.leanZ = 0.11 * Math.sin(a.t * 30); b.syT = 1 + 0.05 * Math.abs(Math.sin(a.t * 15)); b.mouthT = 0.6 + 0.4 * Math.abs(Math.sin(a.t * 15)); if (a.t > 1.6) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
     blep: { start(a) { b.yawT = faceCamera(); b.expr = 6; b.mouthT = 0.4; b.leanX = -0.08; },
       update(a) { if (a.t > 2.2) { b.leanX = 0; b.expr = 0; return true; } return false; } },
-    wander: { start(a) { a.target = spot(1); b.expr = 0; },
+    wander: { start(a) { a.target = viewSpot(1); b.expr = 0; },
       update(a) { if (b.air || b.crouch > 0) return false; if (Math.hypot(a.target[0] - b.x, a.target[1] - b.z) < 0.2) return true; a.wait = (a.wait || 0) - 1 / 60; if (a.wait <= 0) { hop(...a.target); a.wait = rnd(0.1, 0.35); } return a.t > 12; } },
     lookAround: { start(a) { a.dur = rnd(2.5, 4); a.base = b.yaw; b.expr = 0; },
       update(a) { b.yawT = a.base + 1.1 * Math.sin(a.t * 1.6); b.leanX = -0.08 * Math.abs(Math.sin(a.t * 1.6)); return a.t > a.dur; } },
@@ -1735,7 +2119,7 @@ async function main() {
         return false;
       } },
     // Woken by a click: a startled "!", a bounce, then off to the spot, happily.
-    wakeUp: { start(a) { b.expr = 3; b.mouthT = 1; b.leanX = 0; b.yawT = faceCamera(); b.svy += 5; addFx(3, b.x, b.y + 1.3 * SZ, b.z, 1, 0, 0.34, 0.35, 1.2); },
+    wakeUp: { start(a) { b.expr = 3; b.mouthT = 1; b.leanX = 0; b.yawT = faceCamera(); b.svy += 5; addFx(3, b.x, b.y + 1.3 * SZ, b.z, 1, 0, 0.44, 0.35, 1.2); },
       update(a) { if (a.t > 0.35 && !a.hopped && !b.air) { a.hopped = true; hop(b.x, b.z); } if (a.t > 0.6) b.expr = 1; if (a.t > 1.0 && !b.air) { startAct('goto'); } return false; } },
     swim: { start(a) { const ang = rnd(0, Math.PI * 2); a.out = [Math.cos(ang) * (P + 2.2), Math.sin(ang) * (P + 2.2)]; a.back = [Math.cos(ang) * (P - 1.4), Math.sin(ang) * (P - 1.4)]; a.phase = 0; b.expr = 1; },
       update(a) {
@@ -1807,20 +2191,19 @@ async function main() {
     mope: { start(a) { a.dur = rnd(3, 6); b.expr = 8; b.mouthT = 0.1; b.yawT = faceCamera() + rnd(-0.6, 0.6); },
       update(a) { b.syT = 0.93 + 0.02 * Math.sin(a.t * 1.6); b.leanX = 0.06; if (a.t > a.dur) { b.leanX = 0; b.syT = 1; return true; } return false; } },
   });
-  function startAct(name) { b.allowWater = name === 'swim' || name === 'travel'; b.act = { name, t: 0 }; LIB[name].start(b.act); }
-  function chooseAct() {
+  function startAct(name) { b.allowWater = false;   // both characters always stay on the plaza
+    b.act = { name, t: 0 }; LIB[name].start(b.act); }
+  let chooseAct = function () {
     if (!b.present) return startAct('idle');
     if (pet.foods.some((f) => f.eaten < 0)) return startAct('eat');
     if (night > 0.5) { const r = Math.random(); return startAct(r < 0.4 ? 'shiver' : r < 0.6 ? 'lookAround' : r < 0.78 ? 'nap' : 'wander'); }
     if ((pet.hunger > 0.75 || pet.happy < 0.3) && Math.random() < 0.45) return startAct('mope');
-    if ((b.nb.left || b.nb.right) && Math.random() < 0.09) return startAct('travel');
-    if (b.swim) return startAct('swim');
+    if (b.swim) { b.gotoTarget = spot(1.2); return startAct('goto'); }
     const r = Math.random();
     startAct(r < 0.32 ? 'wander' : r < 0.5 ? 'idle' : r < 0.6 ? 'lookAround' : r < 0.7 ? 'dance' : r < 0.77 ? 'spin' : r < 0.83 ? 'wink' : r < 0.89 ? 'giggle' : r < 0.94 ? 'blep' : 'nap');   // 'swim' only on request
-  }
+  };
   startAct('idle');
   onOrb = (which) => { if (b.present && !b.air && b.act && !['eat', 'goto'].includes(b.act.name)) { b.act = { name: 'skyGaze', t: 0, which, dir: which === 'sun' ? sky.sun : sky.moon }; LIB.skyGaze.start(b.act); } };
-  onStrike = () => { if (b.present && !b.air && b.act && !['eat', 'petted', 'goto', 'nap', 'wakeUp'].includes(b.act.name)) setTimeout(() => startAct('surprised'), 120); };
   // ---- Travelling between screens (the native host tells each page where the droplet is) ----
   function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
   function project(x, y, z) { const m = cam.vp; const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w]; }
@@ -1850,9 +2233,13 @@ async function main() {
     } };
   function brain(dt) {
     ptr.world = pointerOnPlaza();
-    if (!b.present) return;
+    if (!b.present) { bot.on = false; bot.wasOn = false; return; }
     if (SAVER) saverTick();
     petTick(dt);
+    formTick(dt);
+    battleTick(dt);
+    sfxTick(dt);
+    botTick(dt);
     panelTick();
     const a = b.act; a.t += dt;
     // The pointer: watched while it moves, visited when it rests on the plaza.
@@ -1862,10 +2249,565 @@ async function main() {
     }
     if (LIB[a.name].update(a, dt)) chooseAct();
   }
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, poop: () => startAct('poop') };   // for trying animations
+
+  // =====================================================================================
+  // Life: the robot helper (Sprig), the droplet's forms and stats, a daily rhythm, games and battles.
+  // =====================================================================================
+  const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const ease1 = (k, dt) => 1 - Math.exp(-dt * k);
+  function period() { const h = skyHour() % 24; return h < 5 ? 'night' : h < 7.5 ? 'dawn' : h < 11 ? 'morning' : h < 16 ? 'day' : h < 20.5 ? 'evening' : 'night'; }
+  const today = () => new Date().toDateString();
+  const asleep = () => !!(b.act && b.act.name === 'nap' && b.act.phase === 1);
+  const BUSY = ['eat', 'poop', 'travel', 'swim', 'battle', 'chase', 'fly', 'goto', 'wakeUp', 'hide'];
+  const canInteract = () => b.present && !b.swim && !b.air && !(b.act && BUSY.includes(b.act.name));
+  const canPlay = () => canInteract() && !asleep() && pet.energy > 0.3 && b.form.devil < 0.3 && b.form.sick < 0.4 && !(b.act && ['nap', 'petted', 'mope'].includes(b.act.name));
+  // An extended effect: a sprite that can fly (vx, vy, vz, falling with g), with a variant (v) and width scale (sx).
+  function addFx2(o) { pet.fx.push(Object.assign({ rise: 0, dur: 1, size: 0.15, vx: 0, vy: 0, vz: 0, g: 0, v: 0, sx: 0, t0: clock }, o)); }
+
+  // Restyle either character: setStyle('droplet' | 'helper', key from styles.js).
+  function setStyle(kind, key, quiet) {
+    const S = window.STYLES && window.STYLES[kind];
+    if (!S || !S[key]) return false;
+    if (kind === 'droplet') { STYLE.d = key; buildWing(); } else { STYLE.h = key; buildBot(); }
+    if (!quiet) { savePet(); addFx(1, kind === 'droplet' ? b.x : bot.x, (kind === 'droplet' ? b.y + 0.6 * SZ : bot.y + 0.6), kind === 'droplet' ? b.z : bot.z, 10, 0.5, 0.14, 0.6, 1.0); }
+    return true;
+  }
+  window.setStyle = setStyle;
+  // ---------------- the droplet's forms: wings when overjoyed, devil when upset, sick, sleepy
+  b.form = { wings: 0, devil: 0, sick: 0, sleepy: 0 }; b.wingsT = 0; b.hover = 0; b.flyAt = 40;
+  function formTick(dt) {
+    const F = b.form;
+    const devilT = F.devil > 0.5 ? (pet.happy < 0.4 ? 1 : 0) : (pet.happy < 0.25 ? 1 : 0);
+    F.devil += (devilT - F.devil) * ease1(0.6, dt);
+    F.sick += ((pet.health < 0.4 ? 1 : 0) - F.sick) * ease1(0.5, dt);
+    F.sleepy += ((pet.energy < 0.22 && !asleep() ? 1 : 0) - F.sleepy) * ease1(0.8, dt);
+    F.wings += (b.wingsT - F.wings) * ease1(b.wingsT ? 2.2 : 1.6, dt);
+    if (F.devil > 0.5 && Math.random() < dt * 0.7) addFx(6, b.x + rnd(-0.2, 0.2), b.y + 1.2 * SZ, b.z, 1, 0.1, 0.16, 0.7, 1.4);   // steam
+    if (F.wings > 0.3 && Math.random() < dt * 8) addFx(1, b.x, b.y + 0.6 * SZ, b.z, 1, 0.6, 0.09, 0.4, 1.0);
+  }
+  function bodyColours() {
+    const st = STYLE.drop(), F = b.form, mix3 = (a, c, k) => a.map((v, i) => v + (c[i] - v) * k);
+    let col = st.color, deep = st.deep;
+    col = mix3(col, [0.72, 0.86, 0.55], F.sick * 0.55); deep = mix3(deep, [0.38, 0.55, 0.22], F.sick * 0.55);
+    col = mix3(col, [1.0, 0.42, 0.36], F.devil * 0.8); deep = mix3(deep, [0.68, 0.06, 0.1], F.devil * 0.85);
+    col = mix3(col, st.wings, F.wings * 0.3);
+    return [col, deep];
+  }
+
+  // ---------------- new things the droplet does
+  Object.assign(LIB, {
+    fly: { start(a) { a.dur = rnd(6, 9); b.wingsT = 1; b.expr = 1; b.mouthT = 1; },
+      update(a) {
+        const k = clamp((a.t - 0.6) / 1.2, 0, 1) * clamp((a.dur - a.t) / 1.2, 0, 1);
+        b.hover = (0.85 + 0.12 * Math.sin(a.t * 2.2)) * k;
+        b.yawT = faceCamera() + 0.5 * Math.sin(a.t * 0.8); b.leanZ = 0.08 * Math.sin(a.t * 1.7);
+        if (a.t > a.dur) { b.hover = 0; b.wingsT = 0; b.leanZ = 0; return true; } return false; } },
+    tantrum: { start(a) { b.expr = 7; b.mouthT = 0.4; b.yawT = faceCamera(); a.n = 0; a.next = 0.2; },
+      update(a) { b.leanX = 0.1 * Math.sin(a.t * 14);
+        if (a.t > a.next && a.n < 3 && !b.air) { a.n++; a.next = a.t + 0.7; hop(b.x, b.z); addFx(6, b.x, b.y + 1.15 * SZ, b.z, 2, 0.2, 0.22, 0.6, 1.2); }
+        if (a.t > 2.6) { b.leanX = 0; return true; } return false; } },
+    stretch: { start(a) { b.yawT = faceCamera(); b.expr = 2; },
+      update(a) { b.syT = a.t < 1.4 ? 1.22 : 1;
+        if (a.t > 0.5 && a.t < 1.5) { b.expr = 3; b.mouthT = 1; } else if (a.t >= 1.5) { b.expr = 1; b.mouthT = 0.6; }
+        return a.t > 2.4; } },
+    catchSnow: { start(a) { b.expr = 6; b.mouthT = 0.5; b.yawT = faceCamera() + rnd(-0.6, 0.6); a.next = 0.4; },
+      update(a) { b.leanX = -0.2;
+        if (a.t > a.next && !b.air) { a.next = a.t + rnd(0.6, 1.1); hop(b.x + rnd(-0.4, 0.4), b.z + rnd(-0.4, 0.4)); b.yawT += rnd(-0.5, 0.5); }
+        if (a.t > 4.2) { b.leanX = 0; b.expr = 1; return true; } return false; } },
+    snuggle: { start(a) { a.phase = 0; b.expr = 1; },
+      update(a) {
+        if (!bot.on) return true;
+        if (a.phase === 0) { if (toward(a, bot.x, bot.z, 1.05)) { a.phase = 1; a.t1 = a.t; } return a.t > 12; }
+        b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); b.leanX = 0.12; b.mouthT = 0.6;
+        if (Math.random() < 0.02) addFx(0, (b.x + bot.x) / 2, b.y + 1.2 * SZ, (b.z + bot.z) / 2, 1, 0.2, 0.14, 1, 1.4);
+        if (a.t - a.t1 > 4.5) { b.leanX = 0; return true; } return false; } },
+    feelSick: { start(a) { b.expr = 8; b.mouthT = 0.2; b.yawT = faceCamera(); },
+      update(a) { b.syT = 0.88 + 0.03 * Math.sin(a.t * 1.3); b.leanZ = 0.06 * Math.sin(a.t * 0.9);
+        if (a.t > 4) { b.leanZ = 0; b.syT = 1; return true; } return false; } },
+    hide: { start(a) { a.phase = 0; b.expr = 3; b.mouthT = 1; },
+      update(a) {
+        if (!bot.on) return true;
+        const hx = bot.x + cam.fwd[0] * 1.0, hz = bot.z + cam.fwd[2] * 1.0;   // behind the helper, as seen from here
+        if (a.phase === 0) { if (toward(a, hx, hz, 0.4)) { a.phase = 1; a.t1 = a.t; } return a.t > 6; }
+        b.yawT = faceCamera(); b.leanZ = 0.05 * Math.sin(a.t * 30); b.expr = 8;
+        if (a.t - a.t1 > 3.5) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
+    chase: { start(a) { b.expr = 1; b.mouthT = 1; }, update(a) { if (!game.on) return true; toward(a, bot.x, bot.z, 0.95); return false; } },
+    battle: { start(a) { b.expr = 5; }, update() { return !battle.on; } },
+  });
+  // What the droplet chooses next: shaped by its forms, its needs, and the time of day.
+  const DAY_PLAN = {
+    dawn:    { nap: 3, stretch: 2, lookAround: 2, idle: 2, skyGaze: 1 },
+    morning: { stretch: 1.2, wander: 2.5, catchSnow: 1.2, dance: 1, idle: 1.5, lookAround: 1, giggle: 0.5, wink: 0.5, blep: 0.4, snuggle: 0.7, spin: 0.4 },
+    day:     { wander: 2.5, dance: 1, spin: 0.6, catchSnow: 0.8, idle: 1.5, lookAround: 0.8, giggle: 0.5, wink: 0.4, blep: 0.5, nap: 0.5, snuggle: 0.6 },
+    evening: { skyGaze: 1, nap: 1.2, wander: 2, idle: 2, snuggle: 1, lookAround: 1, dance: 0.5, catchSnow: 0.8, blep: 0.3 },
+    night:   { nap: 3, shiver: 2, snuggle: 2, lookAround: 1, skyGaze: 0.8, wander: 0.7, idle: 1 },
+  };
+  function gazeSky() {
+    const which = sky.moonUp > 0.5 ? 'moon' : sky.sunUp ? 'sun' : null;
+    if (!which) return startAct('lookAround');
+    b.act = { name: 'skyGaze', t: 0, which, dir: which === 'sun' ? sky.sun : sky.moon }; LIB.skyGaze.start(b.act);
+  }
+  chooseAct = function () {
+    if (!b.present) return startAct('idle');
+    if (battle.on) return startAct('battle');
+    if (pet.foods.some((f) => f.eaten < 0)) return startAct('eat');
+    const F = b.form, per = period(), r = Math.random();
+    if (F.devil > 0.6 && r < 0.4) return startAct('tantrum');
+    if (F.sick > 0.5 && r < 0.4) return startAct('feelSick');
+    if ((pet.energy < 0.25 || F.sleepy > 0.5) && r < 0.6) return startAct('nap');
+    if (pet.happy > 0.88 && clock > b.flyAt && r < 0.3) { b.flyAt = clock + rnd(70, 160); return startAct('fly'); }
+    if ((pet.hunger > 0.75 || pet.happy < 0.3) && r < 0.5) return startAct('mope');
+    if (b.swim) { b.gotoTarget = viewSpot(1.2); return startAct('goto'); }   // somehow in the water: straight back onto the plaza
+    const W = Object.entries(DAY_PLAN[per]).filter(([k]) => k !== 'snuggle' || bot.on);
+    let x = Math.random() * W.reduce((s, [, w]) => s + w, 0);
+    for (const [k, w] of W) { x -= w; if (x <= 0) return k === 'skyGaze' ? gazeSky() : startAct(k); }
+    startAct('idle');
+  };
+
+  // ---------------- Sprig, the robot helper
+  const BS = 1.45;   // the helper's size
+  const bot = { on: false, x: 1.8, z: 1.6, y: CFG.plazaTop + 0.22, vx: 0, vz: 0, tx: null, tz: null, goSpeed: 2, yaw: -0.5, yawT: -0.5,
+    pitch: 0, bow: 0, roll: 0, spin: 0, headYaw: 0, headPitch: 0, headPitchT: 0, headScan: null, look: null,
+    arms: [{ p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }, { p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }],
+    eye: { sx: 1, sy: 1, sxT: 1, syT: 1 }, blink: 1, blinkAt: 3, hoverH: 0.22, hoverT: 0.22, carry: null, act: { name: 'hover', t: 0 },
+    battery: 1, lastPet: -99, lastBattle: -150, lastGame: -60, wokeDay: '', recoil: 0, near: 1.1, close: false, thinkAt: 0, wasOn: false };
+  function botGo(tx, tz, speed = 2) { bot.tx = tx; bot.tz = tz; bot.goSpeed = speed; return Math.hypot(tx - bot.x, tz - bot.z) < 0.2; }
+  function restPose() {
+    for (const a of bot.arms) { a.pT = 0.1; a.rT = 0.12; }
+    bot.eye.sxT = 1; bot.eye.syT = 1; bot.hoverT = 0.22; bot.headPitchT = 0; bot.headScan = null; bot.bow = 0; bot.close = false;
+  }
+  const happyEyes = () => { bot.eye.sxT = 1.15; bot.eye.syT = 0.45; };
+  function beep(v = 0) { addFx2({ kind: 12, x: bot.x + rnd(-0.15, 0.15), y: bot.y + 1.2 * BS, z: bot.z, v, size: 0.12, rise: 0.7, dur: 1.5 }); }
+  // Is a spot on the plaza comfortably inside the frame? (The plaza is bigger than the view.)
+  function inView(x, z, m = 0.82) { if (!cam.vp) return true; const [nx, ny] = project(x, CFG.plazaTop + 0.4, z); return Math.abs(nx) < m && ny > -0.85 && ny < 0.6; }
+  function spotNearDroplet(r) {
+    let best = null;
+    for (let k = 0; k < 12; k++) {
+      const toCam = Math.atan2(cam.pos[0] - b.x, cam.pos[2] - b.z), a = toCam + (Math.random() < 0.5 ? -1 : 1) * rnd(0.8, 1.6);
+      let x = clamp(b.x + Math.sin(a) * r, -P + 0.6, P - 0.6), z = clamp(b.z + Math.cos(a) * r, -P + 0.6, P - 0.6);
+      [x, z] = pushOutOfTree(x, z, 0.5);
+      best = [x, z]; if (inView(x, z)) break;
+    }
+    return best;
+  }
+  const viewSpot = (m) => { let s; for (let k = 0; k < 20; k++) { s = spot(m); if (inView(...s, 0.75)) break; } return s; };
+  function botStart(name) { bot.act = { name, t: 0 }; restPose(); BOT[name].start(bot.act); }
+  const BOT = {
+    hover: { start(a) { a.dur = rnd(6, 14);
+        // Its own spot, well away from the droplet; it goes over only for a reason (care, guard, play).
+        a.spot = Math.hypot(bot.x - b.x, bot.z - b.z) > 2.8 && Math.random() < 0.6 ? [bot.x, bot.z] : viewSpot(1.2);
+        for (let k = 0; k < 10 && Math.hypot(a.spot[0] - b.x, a.spot[1] - b.z) < 3; k++) a.spot = viewSpot(1.2); },
+      update(a) { botGo(...a.spot, 0.9); bot.look = Math.random() < 0.01 ? null : bot.look || [b.x, b.z]; return a.t > a.dur; } },
+    patrol: { start(a) { a.spots = [viewSpot(1.2), viewSpot(1.2), viewSpot(1.2)]; a.i = 0; },
+      update(a) { bot.headScan = 0.8 * Math.sin(a.t * 1.3); bot.look = null;
+        if (botGo(...a.spots[a.i], 1.4)) a.i++; return a.i >= a.spots.length || a.t > 25; } },
+    beep: { start(a) { a.next = 0.2; }, update(a) { bot.look = [b.x, b.z]; happyEyes(); bot.hoverT = 0.26 + 0.06 * Math.sin(a.t * 6);
+      if (a.t > a.next) { a.next = a.t + rnd(0.35, 0.6); beep(Math.random()); } return a.t > 2.4; } },
+    clean: { start(a) { a.p = pet.poops.find((p) => p.clean < 0); a.phase = 0; },
+      update(a) {
+        const p = a.p; if (!p || (p.clean >= 0 && a.phase === 0)) return true;
+        bot.look = [p.x, p.z];
+        if (a.phase === 0) { const dx = bot.x - p.x, dz = bot.z - p.z, d = Math.hypot(dx, dz) || 1;
+          if (botGo(p.x + dx / d * 0.45, p.z + dz / d * 0.45, 2.2)) { a.phase = 1; a.t1 = a.t; } return a.t > 20; }
+        bot.headPitchT = 0.5; bot.hoverT = 0.14; for (const m of bot.arms) { m.pT = 0.9; m.rT = 0.05; }
+        if (Math.random() < 0.6) addFx2({ kind: 1, x: p.x + rnd(-0.15, 0.15), y: CFG.plazaTop + 0.12, z: p.z + rnd(-0.15, 0.15), vx: (bot.x - p.x) * 1.5, vy: 0.55, vz: (bot.z - p.z) * 1.5, size: 0.07, dur: 0.6 });
+        if (a.t - a.t1 > 1.6 && p.clean < 0) { p.clean = clock; pet.happy = clamp(pet.happy + 0.05, 0, 1); savePet(); beep(1);
+          if (canInteract() && !asleep() && b.act && ['idle', 'wander', 'lookAround', 'mope'].includes(b.act.name)) startAct('relieved'); }
+        return a.t - a.t1 > 2.1; } },
+    feed: { start(a) { a.phase = 0; const d = Math.hypot(bot.x - TREE.x, bot.z - TREE.z) || 1;
+        a.pick = [TREE.x + (bot.x - TREE.x) / d * (TREE.fence + 0.5), TREE.z + (bot.z - TREE.z) / d * (TREE.fence + 0.5)]; },
+      update(a) {
+        if (a.phase === 0) { bot.look = [TREE.x, TREE.z]; if (botGo(...a.pick, 2.4)) { a.phase = 1; a.t1 = a.t; } return a.t > 15; }
+        if (a.phase === 1) { bot.look = [TREE.x, TREE.z]; bot.bow = 0.45; for (const m of bot.arms) m.pT = 1.0;
+          if (a.t - a.t1 > 0.8) { bot.carry = 'mint'; beep(1); a.phase = 2; bot.bow = 0; } return false; }
+        for (const m of bot.arms) { m.pT = 1.25; m.rT = 0.02; }
+        if (a.phase === 2) {
+          let ux = bot.x - b.x, uz = bot.z - b.z; const d = Math.hypot(ux, uz) || 1; ux /= d; uz /= d;
+          let fx = clamp(b.x + ux * 1.35, -P + 0.8, P - 0.8), fz = clamp(b.z + uz * 1.35, -P + 0.8, P - 0.8);
+          [fx, fz] = pushOutOfTree(fx, fz, 0.5);
+          if (Math.hypot(fx - NEST.x, fz - NEST.z) < NEST.r + 0.4) [fx, fz] = spot(1);
+          a.drop = [fx, fz]; bot.look = [b.x, b.z];
+          if (botGo(fx + ux * 0.5, fz + uz * 0.5, 1.8)) { a.phase = 3; a.t1 = a.t; } return a.t > 30; }
+        if (a.phase === 3) { bot.hoverT = 0.12; for (const m of bot.arms) m.pT = 0.85;
+          if (a.t - a.t1 > 0.5) { pet.foods.push({ x: a.drop[0], y: CFG.plazaTop + 0.35, z: a.drop[1], vy: 0, spin: rnd(0, 6), landed: false, eaten: -1 });
+            bot.carry = null; beep(1); a.phase = 4; a.t1 = a.t;
+            if (canInteract() && !asleep() && b.act.name !== 'eat') startAct('eat'); } return false; }
+        const ux = bot.x - a.drop[0], uz = bot.z - a.drop[1], d = Math.hypot(ux, uz) || 1;
+        botGo(a.drop[0] + ux / d * 1.7, a.drop[1] + uz / d * 1.7, 1.2); happyEyes();
+        return a.t - a.t1 > 1.4; } },
+    pet: { start(a) { a.phase = 0; a.comfort = pet.happy < 0.45 || b.form.devil > 0.3 || b.form.sick > 0.3; a.wake = false; },
+      update(a) {
+        if (!b.present || b.swim || b.air && a.phase === 0 && a.t > 6) return true;
+        const dx = bot.x - b.x, dz = bot.z - b.z, d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
+        bot.close = true; bot.look = [b.x, b.z];
+        if (a.phase === 0) {
+          if (botGo(b.x + ux * 0.88, b.z + uz * 0.88, 1.8) || a.t > 10) { a.phase = 1; a.t1 = a.t;
+            if (a.wake && asleep()) { /* a gentle pat wakes it */ }
+            else if (canInteract() && !asleep()) { startAct('petted'); b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); } }
+          return a.t > 14; }
+        botGo(b.x + ux * 0.88, b.z + uz * 0.88, 1);
+        const k = a.t - a.t1; bot.hoverT = 0.5; bot.arms[0].pT = 1.95 + 0.22 * Math.sin(k * 12); bot.arms[0].rT = -0.15; happyEyes();
+        if (k > 2.4) {
+          bot.lastPet = clock; if (a.comfort) pet.happy = clamp(pet.happy + 0.15, 0, 1);
+          if (a.wake && asleep()) { bot.wokeDay = today(); pet.energy = Math.max(pet.energy, 0.75); startAct('stretch'); beep(1); }
+          return true; }
+        return false; } },
+    wake: { start(a) { BOT.pet.start(a); a.wake = true; }, update(a, dt) { return BOT.pet.update(a, dt); } },
+    guard: { start(a) { a.dur = rnd(14, 24); a.reSpot = 0; },
+      update(a) {
+        const sleeping = asleep();
+        if (sleeping) a.spot = [NEST.x - 2.05, NEST.z + 0.35];   // beside the nest (screen left of it), never in front of the sleeper
+        else if (a.t > a.reSpot) { a.reSpot = a.t + 4; if (!a.spot || Math.hypot(a.spot[0] - b.x, a.spot[1] - b.z) > 3.5) a.spot = spotNearDroplet(2.4); }   // keeps it in sight, without tailing it
+        botGo(...a.spot, 1.4);
+        bot.look = [bot.x - 0.35 * 4, bot.z - 4];   // faces out to the dark sea
+        bot.headScan = 1.15 * Math.sin(a.t * 0.55); bot.eye.sxT = 1.2; bot.eye.syT = 0.6; bot.hoverT = 0.3;
+        // Whatever watches from the dark slinks away when the helper's gaze sweeps over it.
+        const lookDir = bot.yaw + bot.headYaw;
+        for (const e of EYES) {
+          if (e.open < 0.3) continue;
+          if (Math.abs(wrapA(Math.atan2(e.x - bot.x, e.z - bot.z) - lookDir)) < 0.32) {
+            e.want = 0; e.next = clock + rnd(5, 9);
+            if (!a.spotted || a.t > a.spotted) { a.spotted = a.t + 3; addFx(3, bot.x, bot.y + 1.45 * BS, bot.z, 1, 0, 0.29, 0.3, 1.0); }
+          }
+        }
+        return (!sleeping && night < 0.5) || a.t > a.dur; } },
+    recharge: { start(a) { a.phase = 0; },
+      update(a, dt) {
+        if (a.phase === 0) { bot.look = [STATION.x, STATION.z]; bot.close = true;
+          if (botGo(STATION.x, STATION.z, 1.6)) { a.phase = 1; a.t1 = a.t; beep(1); } return a.t > 20; }
+        bot.close = true; botGo(STATION.x, STATION.z, 0.5);
+        bot.yawT = STATION.yaw; bot.look = null;   // back to the post, facing out
+        bot.hoverT = 0.06; bot.eye.syT = 0.25; for (const m of bot.arms) { m.pT = 0.05; m.rT = 0.05; }
+        bot.battery = Math.min(1, bot.battery + dt / 25);
+        if (Math.random() < dt * 14) { const an = rnd(0, 6.28), r = rnd(0.4, 0.47);
+          addFx2({ kind: 1, x: STATION.x + Math.cos(an) * r, y: CFG.plazaTop + 0.1, z: STATION.z + Math.sin(an) * r, vy: 0.9, size: 0.06, dur: 0.8 }); }
+        if (bot.battery >= 1) { beep(1); return true; }
+        return asleep() || (night > 0.55 && bot.battery > 0.5) || a.t > 70; } },
+    dance: { start(a) { a.spot = spotNearDroplet(2.1); },
+      update(a) { botGo(...a.spot, 1.4); bot.look = [b.x, b.z]; happyEyes();
+        bot.spin = Math.sin(a.t * 1.4) * 2.5; bot.hoverT = 0.28 + 0.14 * Math.abs(Math.sin(a.t * 3.5));
+        bot.arms[0].pT = 2.3 + 0.5 * Math.sin(a.t * 7); bot.arms[1].pT = 2.3 + 0.5 * Math.sin(a.t * 7 + Math.PI);
+        if (a.t > 1.5 && !(b.act && b.act.name === 'dance')) { bot.spin = 0; return true; } return a.t > 12; } },
+    cheer: { start(a) { a.dur = 3; },
+      update(a) { bot.look = [b.x, b.z]; happyEyes(); for (const m of bot.arms) m.pT = 2.6;
+        bot.arms[0].rT = 0.15 + 0.35 * Math.abs(Math.sin(a.t * 11)); bot.arms[1].rT = bot.arms[0].rT;
+        bot.hoverT = 0.25 + 0.2 * Math.abs(Math.sin(a.t * 6)); if (Math.random() < 0.05) beep(1);
+        return a.t > a.dur; } },
+    tag: { start(a) { game.on = true; a.dur = rnd(9, 13); a.ang = Math.atan2(bot.z, bot.x - 0.6); startAct('chase'); beep(1); },
+      update(a, dt) {
+        a.ang += dt * (a.t < a.dur ? 0.75 : 0.2);
+        botGo(0.6 + Math.cos(a.ang) * 3.2, Math.sin(a.ang) * 3.2, a.t < a.dur ? 2.6 : 0.6); bot.look = null; happyEyes();
+        bot.near = 0.95;
+        if ((a.t > a.dur && Math.hypot(bot.x - b.x, bot.z - b.z) < 1.35) || a.t > a.dur + 5 || !b.act || b.act.name !== 'chase') {
+          game.on = false; bot.near = 1.1; bot.lastGame = clock; pet.happy = clamp(pet.happy + 0.1, 0, 1);
+          addFx(0, (b.x + bot.x) / 2, b.y + 1.2 * SZ, (b.z + bot.z) / 2, 4, 0.4, 0.15, 1.2, 1.6);
+          startAct('giggle'); botStart('cheer'); return false; }
+        return false; } },
+    battle: { start() {}, update() { return !battle.on; } },
+  };
+  const game = { on: false };
+  function botThink() {
+    if (battle.on) return botStart('battle');
+    const per = period(), sleeping = asleep(), dn = b.act ? b.act.name : '';
+    if (sleeping && (per === 'morning' || per === 'day') && bot.wokeDay !== today() && b.act.t - (b.act.t0 || 0) > 20) return botStart('wake');
+    if (pet.poops.some((p) => p.clean < 0 && clock - p.t0 > 6)) return botStart('clean');
+    if (pet.hunger > 0.55 && !pet.foods.some((f) => f.eaten < 0) && dn !== 'eat' && !sleeping) return botStart('feed');
+    if (sleeping || night > 0.55) return botStart('guard');
+    if ((b.form.devil > 0.3 || b.form.sick > 0.4 || pet.happy < 0.4) && clock - bot.lastPet > 20 && canInteract()) return botStart('pet');
+    if (dn === 'dance') return botStart('dance');
+    if (b.form.wings > 0.3) return botStart('cheer');
+    if (bot.battery < 0.3) return botStart('recharge');
+    const r = Math.random();
+    if (r < 0.06 && per !== 'night' && per !== 'dawn' && clock - bot.lastBattle > 240 && canPlay()) return startBattle();
+    if (r < 0.13 && (per === 'morning' || per === 'day') && clock - bot.lastGame > 120 && canPlay()) return botStart('tag');
+    if (r < 0.24 && clock - bot.lastPet > 50 && canInteract() && !sleeping) return botStart('pet');
+    if (r < 0.36) return botStart('patrol');
+    if (r < 0.44) return botStart('beep');
+    botStart('hover');
+  }
+  function botTick(dt) {
+    bot.on = b.present;
+    if (!bot.on) { bot.wasOn = false; return; }
+    if (!bot.wasOn) { bot.wasOn = true; [bot.x, bot.z] = spotNearDroplet(2.2); bot.vx = bot.vz = 0; botStart('hover'); }
+    const a = bot.act; a.t += dt;
+    // Something more pressing can cut short an idle errand.
+    if (clock > bot.thinkAt && ['hover', 'patrol', 'beep'].includes(a.name)) {
+      bot.thinkAt = clock + 0.5;
+      if (asleep() || night > 0.55 || pet.poops.some((p) => p.clean < 0 && clock - p.t0 > 6) || (pet.hunger > 0.55 && !pet.foods.some((f) => f.eaten < 0))
+        || (b.act && b.act.name === 'dance') || b.form.wings > 0.3 || battle.on) return botThink();
+    }
+    if (BOT[a.name].update(a, dt)) botThink();
+    if (a.name !== 'recharge') bot.battery = Math.max(0, bot.battery - dt / 900);
+  }
+  function botPhysics(dt) {
+    if (!bot.on) return;
+    const tx = bot.tx ?? bot.x, tz = bot.tz ?? bot.z, dx = tx - bot.x, dz = tz - bot.z, d = Math.hypot(dx, dz);
+    const want = d > 0.04 ? Math.min(bot.goSpeed, d * 2.2) : 0;
+    bot.vx += ((d > 0.04 ? dx / d * want : 0) - bot.vx) * ease1(4, dt); bot.vz += ((d > 0.04 ? dz / d * want : 0) - bot.vz) * ease1(4, dt);
+    bot.x += bot.vx * dt; bot.z += bot.vz * dt;
+    const m = P - 0.45; bot.x = clamp(bot.x, -m, m); bot.z = clamp(bot.z, -m, m);
+    [bot.x, bot.z] = pushOutOfTree(bot.x, bot.z, 0.42);
+    if (!bot.close) {
+      const nd = Math.hypot(bot.x - NEST.x, bot.z - NEST.z), nr = NEST.r + 0.3;
+      if (nd < nr) { bot.x = NEST.x + (bot.x - NEST.x) / (nd || 1) * nr; bot.z = NEST.z + (bot.z - NEST.z) / (nd || 1) * nr; }
+      const ex = bot.x - b.x, ez = bot.z - b.z, ed = Math.hypot(ex, ez) || 1;
+      if (ed < bot.near && !b.air) { bot.x = b.x + ex / ed * bot.near; bot.z = b.z + ez / ed * bot.near; }
+    }
+    const sp = Math.hypot(bot.vx, bot.vz);
+    if (sp > 0.35) bot.yawT = Math.atan2(bot.vx, bot.vz); else if (bot.look) bot.yawT = Math.atan2(bot.look[0] - bot.x, bot.look[1] - bot.z);
+    if (window.__botFace) bot.yawT = Math.atan2(cam.pos[0] - bot.x, cam.pos[2] - bot.z) + window.__botFace - 1;   // for close-up captures
+    bot.yaw += wrapA(bot.yawT - bot.yaw) * ease1(5, dt);
+    bot.recoil *= Math.exp(-dt * 3);
+    bot.pitch += ((sp * 0.12 + bot.bow - bot.recoil * 0.5) - bot.pitch) * ease1(6, dt);
+    bot.roll = 0.04 * Math.sin(clock * 1.3) + clamp(wrapA(bot.yawT - bot.yaw) * -0.15, -0.2, 0.2);
+    bot.hoverH += (bot.hoverT - bot.hoverH) * ease1(3, dt);
+    bot.y = CFG.plazaTop + bot.hoverH + (bot.hoverT > 0.1 ? 0.035 * Math.sin(clock * 2.4) : 0);
+    // Head: scans when told to, otherwise watches the droplet's face.
+    let hyT = 0, hpT = bot.headPitchT;
+    if (bot.headScan != null) hyT = bot.headScan;
+    else { const hx = b.x - bot.x, hz = b.z - bot.z; hyT = clamp(wrapA(Math.atan2(hx, hz) - bot.yaw - bot.spin), -1.1, 1.1); if (bot.headPitchT === 0) hpT = -0.25; }
+    bot.headYaw += (hyT - bot.headYaw) * ease1(5, dt); bot.headPitch += (hpT - bot.headPitch) * ease1(5, dt);
+    for (const a of bot.arms) { a.p += (a.pT - a.p) * ease1(9, dt); a.r += (a.rT - a.r) * ease1(9, dt); }
+    const E = bot.eye; E.sx += (E.sxT - E.sx) * ease1(10, dt); E.sy += (E.syT - E.sy) * ease1(10, dt);
+    if (clock > bot.blinkAt) { bot.blinkT0 = clock; bot.blinkAt = clock + rnd(2.5, 6); }
+    bot.blink = bot.blinkT0 && clock - bot.blinkT0 < 0.14 ? 0.1 : 1;
+  }
+  // The matrices of every jointed part this frame: the helper's, its carried peppermint, and the droplet's horns.
+  function partsThisFrame(model) {
+    const out = [];
+    if (b.present) out.push(['station', M4.mul(M4.T(STATION.x, CFG.plazaTop, STATION.z), M4.RY(STATION.yaw))]);
+    if (bot.on && !flickering('b')) {
+      const base = M4.mul(M4.T(bot.x, bot.y, bot.z), M4.mul(M4.RY(bot.yaw + bot.spin), M4.mul(M4.RX(bot.pitch), M4.mul(M4.RZ(bot.roll), M4.S(BS, BS, BS)))));
+      const head = M4.mul(base, M4.mul(M4.T(0, 0.56, 0), M4.mul(M4.RY(bot.headYaw), M4.RX(bot.headPitch))));
+      out.push(['body', base], ['head', head]);
+      for (const sx of [1, -1]) out.push(['eye', M4.mul(head, M4.mul(M4.T(0.085 * sx, 0.21, 0.25), M4.S(bot.eye.sx, bot.eye.sy * bot.blink, 1)))]);
+      out.push(['arm', M4.mul(base, M4.mul(M4.T(0.275, 0.44, 0), M4.mul(M4.RZ(bot.arms[0].r), M4.RX(-bot.arms[0].p))))]);
+      out.push(['arm', M4.mul(base, M4.mul(M4.T(-0.275, 0.44, 0), M4.mul(M4.RZ(-bot.arms[1].r), M4.RX(-bot.arms[1].p))))]);
+      if (bot.carry) out.push(['mint', M4.mul(base, M4.mul(M4.T(0, 0.3, 0.36), M4.mul(M4.RX(1.3), M4.S(0.15, 0.15, 0.15))))]);
+    }
+    if (battle.proj) { const p = battle.proj; out.push(['mint', M4.mul(M4.T(p.x, p.y, p.z), M4.mul(M4.RY(clock * 12), M4.mul(M4.RX(1.3), M4.S(0.22, 0.22, 0.22))))]); }
+    const W = b.form.wings;
+    if (W > 0.02) {
+      const fast = b.hover > 0.1, beat = Math.sin(clock * (fast ? 9 : 3.2));
+      for (const sd of [1, -1]) out.push(['wing', M4.mul(model, M4.mul(M4.T(0.16 * sd, 0.56, -0.2),
+        M4.mul(M4.RY(sd * (0.55 - 0.15 * beat)), M4.mul(M4.RZ(sd * (fast ? 0.5 : 0.18) * beat), M4.S(sd * W, W, W)))))]);
+    }
+    const g = b.form.devil;
+    if (g > 0.03) for (const sx of [1, -1]) out.push(['horn', M4.mul(model, M4.mul(M4.T(0.16 * sx, 0.72, 0.05), M4.mul(M4.RZ(-0.3 * sx), M4.S(g * sx, g, g))))]);
+    return out;
+  }
+
+  // ---------------- battles: a friendly sparring match, five moves each, one turn at a time
+  // Battle overlay: a big banner (VS, K.O.!) and floating damage numbers, over the canvas.
+  const bfx = document.createElement('div');
+  bfx.dataset.testid = 'battle-overlay';
+  bfx.innerHTML = `<style>
+    [data-testid=battle-overlay] { position: fixed; inset: 0; pointer-events: none; font-family: -apple-system, system-ui, sans-serif; }
+    .bo-banner { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%) scale(.6) skewX(-8deg); opacity: 0;
+      font-size: 84px; font-weight: 900; font-style: italic; letter-spacing: .02em; color: #fff; white-space: nowrap;
+      -webkit-text-stroke: 3px #18304a; text-shadow: 0 6px 0 #18304a, 0 0 30px rgba(255, 210, 90, .8); transition: transform .35s cubic-bezier(.2,1.6,.4,1), opacity .25s; }
+    .bo-banner.on { opacity: 1; transform: translate(-50%, -50%) scale(1) skewX(-8deg); }
+    .bo-banner small { display: block; font-size: 30px; text-align: center; -webkit-text-stroke: 1.5px #18304a; }
+    .bo-pop { position: absolute; transform: translate(-50%, -50%); font-size: 40px; font-weight: 900; color: #fff; -webkit-text-stroke: 2px #b3122a;
+      text-shadow: 0 3px 0 #b3122a; animation: bo-up 1.1s ease-out forwards; }
+    .bo-pop.crit { font-size: 54px; color: #ffe066; -webkit-text-stroke: 2.5px #a0421a; text-shadow: 0 4px 0 #a0421a; }
+    .bo-pop.miss { color: #e6eef5; -webkit-text-stroke: 2px #4a5a6a; text-shadow: 0 3px 0 #4a5a6a; font-size: 32px; }
+    @keyframes bo-up { 0% { opacity: 0; margin-top: 10px; transform: translate(-50%, -50%) scale(.5); } 15% { opacity: 1; transform: translate(-50%, -50%) scale(1.25); }
+      30% { transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; margin-top: -70px; } }
+  </style><div class="bo-banner" data-testid="battle-overlay-banner"></div>`;
+  if (!SAVER) document.body.appendChild(bfx);
+  const boBanner = bfx.querySelector('.bo-banner');
+  let bannerOff = 0;
+  function banner(html, secs) { boBanner.innerHTML = html; boBanner.classList.add('on'); bannerOff = clock + secs; }
+  function popAt(who, text, cls) {
+    if (!cam.vp || SAVER) return;
+    const [x, y, z] = who === 'd' ? [b.x, b.y + 1.15 * SZ, b.z] : [bot.x, bot.y + 1.3 * BS, bot.z];
+    const [nx, ny] = project(x, y, z);
+    const el = document.createElement('div'); el.className = 'bo-pop ' + (cls || ''); el.textContent = text;
+    el.dataset.testid = 'battle-overlay-damage';
+    el.style.left = ((nx + 1) / 2 * innerWidth + rnd(-20, 20)) + 'px'; el.style.top = ((1 - ny) / 2 * innerHeight) + 'px';
+    bfx.appendChild(el); setTimeout(() => el.remove(), 1150);
+  }
+  function screenFx(mode, dur, amt, col = [1, 1, 1]) { Object.assign(SFX, { mode, t0: clock, dur, amt, col }); }
+  const sfxBusy = () => clock - SFX.t0 < SFX.dur && SFX.mode !== 1;
+  const flick = { d: 0, b: 0 };   // until when each one flickers after a hit
+  function sfxTick(dt) {
+    SFX.shake *= Math.exp(-dt * 7); SFX.punch *= Math.exp(-dt * 4);
+    SFX.bars += ((battle.on ? 1 : 0) - SFX.bars) * ease1(3, dt);
+    if (bannerOff && clock > bannerOff) { bannerOff = 0; boBanner.classList.remove('on'); }
+  }
+  const flickering = (w) => clock < flick[w] && Math.floor(clock * 24) % 2 === 0;
+  const battle = { on: false, phase: '', t: 0, turn: 'd', hp: { d: 30, b: 30 }, max: 30, text: '', last: { d: -1, b: -1 }, mv: null, st: null,
+    skip: { d: false, b: false }, shield: false, proj: null, winner: null, dPos: null, bPos: null, endAt: 0 };
+  const dirDB = () => { const dx = bot.x - b.x, dz = bot.z - b.z, d = Math.hypot(dx, dz) || 1; return [dx / d, dz / d, d]; };
+  const headOf = (who) => who === 'd' ? [b.x, b.y + 0.6 * SZ, b.z] : [bot.x, bot.y + 0.75 * BS, bot.z];
+  function shoot(kind, from, to, T, o = {}) { addFx2(Object.assign({ kind, x: from[0], y: from[1], z: from[2], vx: (to[0] - from[0]) / T, vy: (to[1] - from[1]) / T, vz: (to[2] - from[2]) / T, dur: T }, o)); }
+  const D_MOVES = [
+    { name: 'Splash Tackle', acc: 0.95, dmg: [5, 8], dur: 1.8, hitAt: 0.62,
+      sfx: [[0.3, 5, 0.6, 1, [1, 1, 1]]], 
+      run(t, s) { const [ux, uz] = dirDB(); if (!s.go && !b.air) { s.go = true; b.expr = 3; hop(bot.x - ux * 0.85, bot.z - uz * 0.85, true); }
+        if (t > 0.95 && !s.back && !b.air) { s.back = true; b.expr = 1; hop(...battle.dPos, true); } } },
+    { name: 'Bubble Barrage', acc: 0.9, dmg: [4, 7], dur: 1.6, hitAt: 0.9,
+      sfx: [[0.85, 1, 0.4, 0.4, [0.6, 0.85, 1]]], 
+      run(t, s) { b.expr = 3; b.mouthT = 1; b.leanX = -0.12; s.n = s.n || 0;
+        if (t > 0.15 + s.n * 0.1 && s.n < 6) { s.n++; const [ux, uz] = dirDB(); const f = [b.x + ux * 0.5, b.y + 0.45 * SZ, b.z + uz * 0.5], to = headOf('b');
+          shoot(9, f, [to[0] + rnd(-0.2, 0.2), to[1] + rnd(-0.2, 0.2), to[2]], 0.55, { size: 0.11 }); } } },
+    { name: 'Frost Breath', acc: 0.85, dmg: [3, 6], dur: 1.7, hitAt: 1.0,
+      sfx: [[0.15, 3, 1.6, 1, [1, 1, 1]]], 
+      effect() { if (Math.random() < 0.35) { battle.skip.b = true; battle.text += ' Sprig is frozen stiff!'; } },
+      run(t) { b.expr = 3; b.mouthT = 1;
+        if (t > 0.2 && t < 1.0 && Math.random() < 0.5) { const [ux, uz] = dirDB(); const f = [b.x + ux * 0.5, b.y + 0.45 * SZ, b.z + uz * 0.5], to = headOf('b');
+          shoot(Math.random() < 0.6 ? 6 : 1, f, [to[0] + rnd(-0.3, 0.3), to[1] + rnd(-0.3, 0.3), to[2]], 0.6, { v: 1, size: 0.14 }); } } },
+    { name: 'Cute Charm', acc: 0.7, dmg: null, dur: 1.9, hitAt: 1.05,
+      sfx: [[0.2, 6, 1.7, 0.9, [1, 1, 1]]], 
+      effect() { battle.skip.b = true; battle.text += ' Sprig is charmed and blushing!'; addFx(0, bot.x, bot.y + 1.3, bot.z, 4, 0.3, 0.14, 0.8, 1.4); },
+      miss: ' Sprig is immune to cuteness. Mostly.',
+      run(t, s) { b.expr = t < 0.9 ? 4 : 1; b.mouthT = 0.8; b.yawT = faceCamera();
+        s.n = s.n || 0; if (t > 0.3 + s.n * 0.12 && s.n < 4) { s.n++; shoot(0, headOf('d'), headOf('b'), 0.7, { size: 0.13 }); } } },
+    { name: 'Tidal Wave', acc: 0.75, dmg: [7, 11], dur: 2.1, hitAt: 1.3,
+      big: true, sfx: [[0.9, 2, 1.1, 1, [1, 1, 1]]], 
+      run(t, s) { if (!s.go && !b.air) { s.go = true; b.expr = 5; hop(b.x, b.z, true); }
+        if (t > 0.95 && !s.ring) { s.ring = true; b.expr = 3;
+          addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.1, z: b.z, size: 2.6, dur: 0.7 });
+          const [ux, uz] = dirDB(); for (let k = 0; k < 8; k++) shoot(6, [b.x + rnd(-0.4, 0.4), CFG.plazaTop + 0.2, b.z + rnd(-0.4, 0.4)], [bot.x + rnd(-0.4, 0.4), CFG.plazaTop + 0.4, bot.z + rnd(-0.4, 0.4)], 0.4, { v: 2, size: 0.22 }); } } },
+  ];
+  const B_MOVES = [
+    { name: 'Zap Spark', acc: 0.9, dmg: [5, 8], dur: 1.5, hitAt: 0.62,
+      sfx: [[0.4, 4, 0.75, 1, [1, 1, 1]]], 
+      run(t) { for (const m of bot.arms) m.pT = t < 0.9 ? 2.8 : 0.1; bot.eye.syT = 1.25;
+        if (t > 0.45 && t < 0.85 && Math.random() < 0.6) { const f = [bot.x, bot.y + 1.3, bot.z], to = headOf('d');
+          for (let k = 0; k < 4; k++) { const u = (k + Math.random()) / 4; addFx2({ kind: 8, x: f[0] + (to[0] - f[0]) * u, y: f[1] + (to[1] - f[1]) * u, z: f[2] + (to[2] - f[2]) * u, size: 0.32, dur: 0.12, v: Math.random() }); } } } },
+    { name: 'Snowball Toss', acc: 0.85, dmg: [4, 7], dur: 1.6, hitAt: 1.0,
+      sfx: [[1.0, 1, 0.35, 0.55, [1, 1, 1]]], 
+      run(t, s) { bot.arms[1].pT = t < 0.38 ? -0.7 : 2.4;
+        if (t > 0.42 && !s.thrown) { s.thrown = true; const f = [bot.x, bot.y + 0.75, bot.z], to = headOf('d'), T = 0.58, g = 9;
+          addFx2({ kind: 10, x: f[0], y: f[1], z: f[2], vx: (to[0] - f[0]) / T, vz: (to[2] - f[2]) / T, vy: (to[1] - f[1] + 0.5 * g * T * T) / T, g, size: 0.13, dur: T }); }
+        if (t > 1.0 && !s.puff) { s.puff = true; const to = headOf('d'); addFx2({ kind: 6, x: to[0], y: to[1], z: to[2], v: 1, size: 0.4, dur: 0.6, rise: 0.2 }); } } },
+    { name: 'Jingle Shield', acc: 1, dmg: null, dur: 1.7, hitAt: 0.5, self: true,
+      sfx: [[0.4, 1, 0.8, 0.45, [1, 0.88, 0.45]]], 
+      effect() { battle.shield = true; battle.hp.b = Math.min(battle.max, battle.hp.b + 3); battle.text += ' A shield of bells! Sprig recovers a little.'; },
+      run(t, s) { happyEyes(); for (const m of bot.arms) m.pT = 2.4; s.n = s.n || 0;
+        if (t > 0.1 + s.n * 0.2 && s.n < 4) { s.n++; beep(Math.random()); }
+        if (t > 0.4 && !s.ring) { s.ring = true; addFx2({ kind: 11, x: bot.x, y: bot.y + 0.6, z: bot.z, size: 0.85, dur: 1.3 }); } } },
+    { name: 'Spin Sweep', acc: 0.85, dmg: [6, 9], dur: 1.7, hitAt: 0.62,
+      sfx: [[0.05, 5, 0.9, 1, [0.85, 1, 0.9]]], 
+      run(t, s, dt) { bot.spin += dt * 16; bot.close = true; const [ux, uz] = dirDB();
+        if (t < 0.62) botGo(b.x + ux * 0.75, b.z + uz * 0.75, 6); else botGo(...battle.bPos, 4);
+        if (t > 1.4) { bot.spin = 0; bot.close = false; } } },
+    { name: 'Candy Cannon', acc: 0.8, dmg: [7, 10], dur: 1.6, hitAt: 0.85,
+      big: true, sfx: [[0.3, 5, 0.55, 0.8, [1, 0.85, 0.85]], [0.86, 1, 0.45, 0.6, [1, 0.3, 0.35]]], 
+      run(t, s) { for (const m of bot.arms) m.pT = t < 1.1 ? 1.5 : 0.1;
+        if (t > 0.3 && t < 0.85) { const f = [bot.x, bot.y + 0.4, bot.z], to = headOf('d'), u = (t - 0.3) / 0.55;
+          battle.proj = { x: f[0] + (to[0] - f[0]) * u, y: f[1] + (to[1] - f[1]) * u + Math.sin(u * Math.PI) * 0.3, z: f[2] + (to[2] - f[2]) * u }; }
+        else battle.proj = null;
+        if (t > 0.85 && !s.boom) { s.boom = true; const to = headOf('d'); addFx(1, to[0], to[1], to[2], 8, 0.4, 0.12, 0.3, 0.7); addFx2({ kind: 7, x: to[0], y: to[1], z: to[2], size: 0.8, dur: 0.4, v: 1 }); } } },
+  ];
+  const NAMES = { d: 'Droplet', b: 'Sprig' };
+  function startBattle() {
+    if (battle.on || !bot.on) return;
+    const rr = norm([cam.right[0], 0, cam.right[2]]), C = [0.9, 0.3];
+    battle.dPos = [C[0] - rr[0] * 1.7, C[1] - rr[2] * 1.7]; battle.bPos = [C[0] + rr[0] * 1.7, C[1] + rr[2] * 1.7];
+    Object.assign(battle, { on: true, phase: 'setup', t: 0, turn: Math.random() < 0.5 ? 'd' : 'b', hp: { d: 30, b: 30 }, text: 'A friendly battle!', last: { d: -1, b: -1 },
+      skip: { d: false, b: false }, shield: false, proj: null, winner: null });
+    startAct('battle'); botStart('battle'); beep(1);
+    screenFx(7, 1.4, 1); SFX.punch = 1;
+    setTimeout(() => banner('Droplet <span style="color:#ffd34d">VS</span> Sprig<small>A friendly battle!</small>', 2.2), 600);
+  }
+  window.petBattle = () => { if (b.present && !asleep()) startBattle(); };
+  function react(who, dmg, crit, big) {
+    flick[who] = clock + 0.5; SFX.shake = big || crit ? 1.6 : 1; if (big || crit) SFX.punch = 1;
+    if (!sfxBusy()) screenFx(1, 0.22, 0.4, [1, 1, 1]);
+    popAt(who, '-' + dmg, crit ? 'crit' : '');
+    addFx2({ kind: 7, ...Object.fromEntries(['x', 'y', 'z'].map((k, i) => [k, headOf(who)[i]])), size: big ? 1.6 : 1.1, dur: 0.35, v: who === 'b' ? 1 : 0 });
+    { const [hx, hy, hz] = headOf(who); for (let k = 0; k < 10; k++) { const a = rnd(0, 6.28), sp = rnd(1.5, 3.5);
+      addFx2({ kind: 1, x: hx, y: hy, z: hz, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.8 + 1, vz: rnd(-1, 1), g: 4, size: 0.12, dur: 0.5 }); } }
+    if (who === 'd') { b.expr = 3; b.svy -= 4; const [ux, uz] = dirDB(); if (!b.air) hop(b.x - ux * 0.3, b.z - uz * 0.3);
+      addFx2({ kind: 6, x: b.x, y: b.y + 0.6 * SZ, z: b.z, v: 2, size: 0.35, dur: 0.5, rise: 0.3 }); }
+    else { bot.recoil = 1; bot.eye.syT = 1.3; addFx(1, bot.x, bot.y + 0.7, bot.z, 5, 0.3, 0.1, 0.4, 0.6); }
+  }
+  function battleTick(dt) {
+    if (!battle.on) return;
+    if (!b.present) { battle.on = false; return; }
+    battle.t += dt; const B = battle;
+    if (B.phase === 'setup') {
+      if (b.act.name !== 'battle') startAct('battle');
+      const okD = toward(b.act, ...B.dPos, 0.3), okB = botGo(...B.bPos, 2.2);
+      bot.look = B.dPos;
+      if ((okD && okB) || B.t > 9) { B.phase = 'intro'; B.t = 0; }
+      return;
+    }
+    // Facing each other.
+    if (!b.air) b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z);
+    bot.look = [b.x, b.z];
+    if (B.phase === 'intro') { b.expr = 5; bot.bow = B.t < 0.8 ? 0.45 : 0; bot.eye.syT = 1.2;
+      if (B.t > 1.8) { B.phase = 'choose'; B.t = 0; } return; }
+    if (B.phase === 'choose') {
+      const who = B.turn;
+      if (B.skip[who]) { B.skip[who] = false; B.text = who === 'b' ? 'Sprig can’t move!' : 'Droplet can’t move!'; B.phase = 'pause'; B.t = -0.4; return; }
+      const list = who === 'd' ? D_MOVES : B_MOVES;
+      let k; do { k = Math.floor(Math.random() * list.length); } while (k === B.last[who] || (list[k].self && B.shield));
+      B.last[who] = k; B.mv = list[k]; B.st = {}; B.hit = false; B.who = who;
+      B.text = `${NAMES[who]} used ${B.mv.name}!`; B.phase = 'charge'; B.t = 0;
+      addFx2({ kind: 7, ...Object.fromEntries(['x', 'y', 'z'].map((k, i) => [k, headOf(who)[i]])), size: 1.4, dur: 0.5, v: who === 'b' ? 1 : 0 });
+      return;
+    }
+    if (B.phase === 'charge') {   // power gathers around the attacker before the move
+      const [hx, hy, hz] = headOf(B.who);
+      for (let k = 0; k < 2; k++) { const a = rnd(0, 6.28), r = rnd(0.7, 1.1), ox = Math.cos(a) * r, oy = rnd(-0.6, 0.6), oz = Math.sin(a) * r;
+        addFx2({ kind: 1, x: hx + ox, y: hy + oy, z: hz + oz, vx: -ox / 0.4, vy: -oy / 0.4, vz: -oz / 0.4, size: 0.1, dur: 0.4 }); }
+      if (B.who === 'b') bot.eye.syT = 1.3; else b.expr = 5;
+      if (B.t > 0.5) { B.phase = 'move'; B.t = 0; }
+      return;
+    }
+    if (B.phase === 'move') {
+      B.mv.run(B.t, B.st, dt);
+      (B.mv.sfx || []).forEach(([at, mode, dur, amt, col], k) => { if (B.t > at && !B.st['sfx' + k]) { B.st['sfx' + k] = true; screenFx(mode, dur, amt, col); if (mode === 2 || mode === 5) SFX.shake = Math.max(SFX.shake, 0.6); } });
+      if (!B.hit && B.t > B.mv.hitAt) {
+        B.hit = true; const tgt = B.who === 'd' ? 'b' : 'd';
+        if (Math.random() > B.mv.acc) { B.text += B.mv.miss || ' It missed!'; popAt(tgt, B.mv.dmg ? 'Miss!' : 'No effect', 'miss'); }
+        else {
+          if (B.mv.effect) B.mv.effect();
+          if (B.mv.dmg) {
+            let dmg = Math.floor(rnd(B.mv.dmg[0], B.mv.dmg[1] + 0.99));
+            const crit = Math.random() < 0.12, eff = !crit && Math.random() < 0.18;
+            if (crit) { dmg = Math.ceil(dmg * 1.5); B.text += ' A critical hit!'; }
+            if (eff) { dmg = Math.ceil(dmg * 1.3); B.text += ' It’s super effective!'; }
+            if (tgt === 'b' && B.shield) { dmg = Math.ceil(dmg / 2); B.shield = false; B.text += ' The bells soften the blow.'; }
+            B.hp[tgt] = Math.max(0, B.hp[tgt] - dmg); B.text += ` ${dmg} damage!`; react(tgt, dmg, crit || eff, B.mv.big);
+          }
+        }
+      }
+      if (B.t > B.mv.dur) { B.proj = null; bot.spin = 0; bot.close = false; restPose(); b.leanX = 0; b.expr = 5; B.phase = 'pause'; B.t = 0; }
+      return;
+    }
+    if (B.phase === 'pause') {
+      if (B.t < 0.9) return;
+      if (B.hp.d <= 0 || B.hp.b <= 0) { B.winner = B.hp.d > 0 ? 'd' : 'b'; B.phase = 'end'; B.t = 0;
+        B.text = B.winner === 'd' ? 'Sprig is out of steam! Droplet wins!' : 'Droplet is all dizzy! Sprig wins!';
+        screenFx(1, 0.6, 0.85, [1, 1, 1]); SFX.shake = 2; SFX.punch = 1.4;
+        banner(`K.O.!<small>${B.winner === 'd' ? 'Droplet' : 'Sprig'} wins!</small>`, 2.6); return; }
+      B.turn = B.turn === 'd' ? 'b' : 'd'; B.phase = 'choose'; B.t = 0; return;
+    }
+    if (B.phase === 'end') {
+      if (B.winner === 'd') { b.expr = 1; b.mouthT = 1; b.wingsT = B.t < 3 ? 1 : 0; if (!b.air && B.t < 2.4 && Math.random() < 0.05) hop(b.x, b.z);
+        bot.hoverT = 0.04; bot.eye.syT = 0.12; bot.bow = 0.5; if (Math.random() < 0.05) addFx(6, bot.x, bot.y + 0.9, bot.z, 1, 0.1, 0.2, 0.6, 1.2); }
+      else { b.expr = 2; b.syT = 0.72; if (Math.random() < 0.25) { const an = clock * 5; addFx(1, b.x + Math.cos(an) * 0.4, b.y + 1.1 * SZ, b.z + Math.sin(an) * 0.4, 1, 0, 0.09, 0, 0.4); }
+        bot.spin = B.t * 6; happyEyes(); if (Math.random() < 0.06) beep(1); }
+      if (B.t > 3.2) { B.on = false; B.phase = ''; B.text = 'Good game! They make up.'; B.endAt = clock + 5;
+        b.syT = 1; b.wingsT = 0; bot.spin = 0; restPose(); bot.lastBattle = clock; pet.happy = clamp(pet.happy + 0.12, 0, 1); savePet();
+        chooseAct(); botStart('pet'); }
+    }
+  }
+  // A lightning strike: the droplet hides behind the helper, who turns to face it.
+  onStrike = () => {
+    if (!b.present || b.air || battle.on || !b.act || ['eat', 'petted', 'goto', 'nap', 'wakeUp', 'hide', 'chase'].includes(b.act.name)) return;
+    if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
+    else setTimeout(() => startAct('surprised'), 120);
+  };
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, poop: () => startAct('poop') };   // for trying animations
 
   // ---------------- frame
-  const su = new Float32Array(136);
+  const su = new Float32Array(140);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
   // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
@@ -1896,6 +2838,7 @@ async function main() {
     updateCamera(clock, dt);
     brain(dt);
     physics(dt);
+    botPhysics(dt);
 
     // Droplet transform: base at (x, y, z); yaw, lean, squash-stretch, size.
     // Freeze slowly toward the hour's level; frozen, it wobbles less.
@@ -1908,7 +2851,7 @@ async function main() {
     b.exprK = Math.min(1, b.exprK + dt / 0.16);
     const sx = 1 / Math.sqrt(Math.max(syR, 0.3));
     const R = M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS), M4.RX(b.lxS)));
-    const model = M4.mul(M4.T(b.x, b.y, b.z), M4.mul(R, M4.S(SZ * sx, SZ * syR, SZ * sx)));
+    const model = M4.mul(M4.T(b.x, b.y + b.hover, b.z), M4.mul(R, M4.S(SZ * sx, SZ * syR, SZ * sx)));
     const nrm = M4.mul(R, M4.S(1 / sx, 1 / syR, 1 / sx));
     su.set(cam.vp, 0); su.set(model, 16); su.set(nrm, 32);
     su.set([...cam.pos, clock], 48);
@@ -1916,10 +2859,10 @@ async function main() {
     su.set([...cam.right, cam.tan], 56);
     su.set([...cam.up, cam.asp], 60);
     su.set([...cam.fwd, CFG.plazaTop], 64);
-    su.set([b.x, b.y, b.z, Math.max(0, b.y - groundAt(b.x, b.z, clock))], 68);
-    su.set([b.blink, b.exprCur, MODEL.face.eyeV * MODEL.height, MODEL.face.mouthV * MODEL.height], 72);
+    su.set([b.x, b.y + b.hover, b.z, Math.max(0, b.y + b.hover - groundAt(b.x, b.z, clock))], 68);
+    su.set([Math.min(b.blink, 1 - 0.45 * b.form.sleepy), b.exprCur, MODEL.face.eyeV * MODEL.height, MODEL.face.mouthV * MODEL.height], 72);
     su.set([MODEL.face.eyeU, MODEL.tipCurl, MODEL.height, MODEL.radius], 76);
-    su.set([...MODEL.color, b.exprPrev], 80); su.set([...MODEL.deep, b.exprK], 84);
+    { const [bc, bd] = bodyColours(); su.set([...bc, b.exprPrev], 80); su.set([...bd, b.exprK], 84); }
     su.set([ripples[0].x, ripples[0].z, clock - ripples[0].t0, ripples[0].a], 88);
     su.set([ripples[1].x, ripples[1].z, clock - ripples[1].t0, ripples[1].a], 92);
     su.set([b.gazeU, b.gazeV, b.mouth, b.freeze], 96);
@@ -1927,6 +2870,7 @@ async function main() {
       su.set([...T.zen, T.cloud], 100); su.set([...T.hor, T.fog], 104); su.set([...T.sunCol, T.light], 108);
       su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
       su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, 0], 132); }
+    su.set([bot.x, bot.y, bot.z, bot.on ? 1 : 0], 136);
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -1935,8 +2879,9 @@ async function main() {
       depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' } });
     sp.setBindGroup(0, sceneBg);
     sp.setPipeline(skyPipe); sp.draw(3);
-    if (b.present) { sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length); }
-    if (b.present) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
+    if (b.present) { sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length);
+      sp.setPipeline(grassPipe); sp.setVertexBuffer(0, tuftV); sp.draw(9, tuftN); }
+    if (b.present && !flickering('d')) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
     // Icebergs ride the swell at their centres.
     CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));
     device.queue.writeBuffer(iceInstBuf, 0, iceInst);
@@ -1954,12 +2899,24 @@ async function main() {
       for (const f of pet.foods) { if (m >= MAXF) break; const k = f.eaten >= 0 ? Math.max(0, 1 - (clock - f.eaten) / 1.1) : 1;
         foodInst.set([f.x, f.y, f.z, 0.24 * k, f.spin, 1, 0, 0], m++ * 8); }
       if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
+      // The helper, a carried or fired peppermint, and the droplet's horns: one matrix each.
+      const parts = partsThisFrame(model).slice(0, 16);
+      if (parts.length) {
+        parts.forEach(([, M], k) => partInst.set(M, k * 16));
+        device.queue.writeBuffer(partIB, 0, partInst, 0, parts.length * 16);
+        sp.setPipeline(partPipe); sp.setVertexBuffer(1, partIB);
+        parts.forEach(([kind], k) => {
+          const [vb, n] = kind === 'wing' ? [wingV, wingN] : kind === 'horn' ? [hornV, hornN] : kind === 'mint' ? [foodV, foodM.length / 11] : [botV[kind], botM[kind].length / 11];
+          sp.setVertexBuffer(0, vb); sp.draw(n, 1, 0, k);
+        });
+      }
     }
     sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes);
     {
       let n = 0;
-      if (b.present) for (const f of pet.fx) { if (n >= MAXFX) break; const life = (clock - f.t0) / f.dur;
-        fxInst.set([f.x, f.y + f.rise * life, f.z, f.size * (life < 0.15 ? life / 0.15 : 1), f.kind, Math.min(1, (1 - life) * 2.5), 0, 0], n++ * 8); }
+      if (b.present) for (const f of pet.fx) { if (n >= MAXFX) break; const age = clock - f.t0, life = age / f.dur, solid = f.kind === 9 || f.kind === 10;
+        fxInst.set([f.x + (f.vx || 0) * age, f.y + (f.vy || 0) * age - 0.5 * (f.g || 0) * age * age + f.rise * life, f.z + (f.vz || 0) * age,
+          f.size * (life < 0.15 && !solid ? life / 0.15 : 1), f.kind, solid ? (life < 0 ? 0 : 1) : Math.min(1, (1 - life) * 2.5), f.v || 0, f.sx || 0], n++ * 8); }
       n = ambientFx(n);
       if (n) { device.queue.writeBuffer(fxIB, 0, fxInst, 0, n * 8); sp.setPipeline(fxPipe); sp.setVertexBuffer(0, fxIB); sp.draw(6, n); }
     }
@@ -1967,7 +2924,8 @@ async function main() {
 
     const G2 = tod.cur;
     device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, tod.flash, 0, CFG.lensAberration, G2.grain, G2.glow, clock,
-      ...G2.tint, G2.exposure, G2.sat, G2.contrast, G2.vignette, frostNow(), ...G2.lift, 0]));
+      ...G2.tint, G2.exposure, G2.sat, G2.contrast, G2.vignette + 0.35 * SFX.bars, frostNow(), ...G2.lift, 0,
+      SFX.mode, clamp((clock - SFX.t0) / SFX.dur, 0, 1), clock - SFX.t0 < SFX.dur ? SFX.amt : 0, clock, ...SFX.col, SFX.bars]));
     const cp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
     cp.setPipeline(compPipe); cp.setBindGroup(0, compBg); cp.draw(3); cp.end();
     device.queue.submit([enc.finish()]);

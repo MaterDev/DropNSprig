@@ -137,6 +137,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let moodItem = NSMenuItem(title: "Mood: …", action: nil, keyEquivalent: "")
     let messItem = NSMenuItem(title: "Plaza: clean", action: nil, keyEquivalent: "")
     let cleanItem = NSMenuItem(title: "Clean Up", action: #selector(petClean), keyEquivalent: "")
+    var styleItems: [NSMenuItem] = []
     var pointerTimer: Timer?
     var rebuildWork: DispatchWorkItem?
 
@@ -224,6 +225,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         cleanItem.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
         cleanItem.target = self; menu.addItem(cleanItem)
+        let battle = NSMenuItem(title: "Battle!", action: #selector(petBattle), keyEquivalent: "")
+        battle.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
+        battle.target = self; menu.addItem(battle)
+        menu.addItem(.separator())
+        // Looks for the two characters; the keys match web/styles.js.
+        for (title, kind, options) in [("Droplet Style", "droplet", [("ocean", "Ocean"), ("mint", "Mint"), ("berry", "Berry"), ("sunny", "Sunny")]),
+                                       ("Helper Style", "helper", [("elf", "Elf"), ("snowy", "Snowy"), ("gold", "Gold"), ("night", "Night")])] {
+            let sub = NSMenu(), parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            sub.autoenablesItems = false
+            for (key, name) in options {
+                let m = NSMenuItem(title: name, action: #selector(pickStyle(_:)), keyEquivalent: "")
+                m.representedObject = [kind, key]; m.target = self; sub.addItem(m); styleItems.append(m)
+            }
+            parent.submenu = sub; menu.addItem(parent)
+        }
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
@@ -238,11 +254,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         moodItem.title = "Mood: " + (happy > 0.7 ? "Happy" : happy > 0.45 ? "Content" : happy > 0.25 ? "Grumpy" : "Sad")
         messItem.title = poops == 0 ? "Plaza: clean" : "Plaza: \(poops) mess\(poops == 1 ? "" : "es")"
         cleanItem.isEnabled = poops > 0
+        let style = petState["style"] as? [String: String] ?? [:]
+        for m in styleItems { if let p = m.representedObject as? [String] { m.state = (style[p[0]] ?? (p[0] == "droplet" ? "ocean" : "elf")) == p[1] ? .on : .off } }
     }
     func toDroplet(_ code: String) { if dropletAt < walls.count { walls[dropletAt].js(code) } }
     @objc func petFeed() { toDroplet("window.petFeed && window.petFeed()") }
     @objc func petPet() { toDroplet("window.petPet && window.petPet()") }
     @objc func petClean() { toDroplet("window.petClean && window.petClean()") }
+    @objc func petBattle() { toDroplet("window.petBattle && window.petBattle()") }
+    @objc func pickStyle(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? [String], p.count == 2 else { return }
+        toDroplet("window.setStyle && window.setStyle('\(p[0])', '\(p[1])')")
+    }
 
     /// A click on the bare desktop of the droplet's screen sends it there. Clicks on windows, the Dock
     /// or the menu bar are left alone. (A global mouse monitor needs no special permission.)

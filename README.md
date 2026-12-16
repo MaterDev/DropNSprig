@@ -46,45 +46,59 @@ renders frame by frame for video. The clips in `media/` were made that way and a
 
 ## The pet
 
-A small frosted panel on the middle left of the droplet's screen holds Feed, Pet and Clean Up,
-with dots for food and mood. When the pointer is over it, it opens out to show meters and words.
-A droplet icon in the menu bar also shows the droplet's hunger, mood and any mess, with Feed, Pet
-and Clean Up. Feeding drops a peppermint that it hops over to eat. Some 12 to 35 minutes later
-it poops, and the mess sours its mood until you clean it up. Petting makes hearts. It gets
-hungry over about 8 hours. When it's hungry or unhappy it mopes with a sad face, or pouts. A
-click on the bare desktop of its screen sends it hopping to that spot on the plaza, and a click
-on the droplet itself pats it. Its state is saved in the app's preferences (key `pet`), and time
-away is counted when it starts again.
+**Plaza.** The plaza is a lawn of swaying grass tufts with patches of snow. The grass bends away
+from the droplet and its helper as they pass.
 
-## The pool scene
+**Stats bar.** A frosted bar along the top of the droplet's screen, under the menu bar, is always
+open. It shows the droplet's age and what it is doing; meters for Mood, Food, Health, Energy and
+Clean; what Sprig is doing and its battery; and Feed, Pet, Clean and Battle buttons. During a
+battle a second line shows both sides' HP and each move as it is used. It turns dark at night. The
+menu-bar droplet icon still shows hunger, mood and mess, with Feed, Pet, Clean Up and Battle!, and
+has Droplet Style and Helper Style submenus.
 
-A live macOS wallpaper: honey-thick water on a soft checker floor, under a pane of glass with rain
-running down it, and a little droplet character floating middle-left. Everything that moves is
-simulated, and it renders live with WebGPU at each screen's own refresh rate, so there is no video
-and no frame-rate mismatch.
+**Care.** Feeding drops a peppermint that it hops onto and eats. Some 12 to 35 minutes later it
+poops, and the mess sours its mood until it is cleaned up. It empties from full to starving in
+about 4 hours. Energy drains over about 25 minutes awake and fills again with sleep in the nest.
+Health drifts toward how well it is cared for: fed, clean and rested. Age counts from when it
+first hatched. A click on the bare desktop of its screen sends it hopping to that spot, and a click
+on the droplet pats it. Its state, its age and both characters' styles are saved in the app's
+preferences (key `pet`), and time away is counted when it starts again.
 
-## What is simulated
-- **The liquid:** shallow water by the virtual-pipe method (O'Brien & Hodgins; Mei et al. 2007),
-  with laminar thin-film viscous drag 3ν/h² for a honey-like feel. It sits on a gently rocking tray
-  and is stirred by drifting wind pressure, occasional droplets with splatters, the pointer
-  (pressing like a breath of air), and the floating character.
-- **The light:** Snell refraction at n = 1.333 with exaggerated dispersion (chromatic aberration);
-  caustics from the area ratio of refracted light (after Evan Wallace's WebGL Water); Schlick
-  Fresnel reflection of a sky gradient; Beer–Lambert absorption, a slight sky blue.
-- **The floor:** low-contrast checkers in curvilinear perspective converging to the centre.
-- **The glass:** beads condense and evaporate. Every 5–8 s a pour of random strength sends drops in
-  from above the top edge. They run down in stick-slip jerks, merge with beads they touch, and leave
-  bead trails and a thinning wet streak. Each drop is a lens with its own slight tint and colour split.
-- **Night:** follows the system appearance and inverts the whole frame.
+**Sprig, the helper.** A small green robot elf hovers about the plaza. It cleans up poop, fetches a
+peppermint from the presents under the tree and sets it down in front of the droplet when it gets
+hungry, and pats it when it is down, sick or upset. When the droplet sleeps, and all night, it
+stands guard beside the nest and sweeps its gaze across the dark; the eyes watching from the sea
+slink away when it looks at them. When lightning strikes, the droplet hides behind it. In the
+afternoon it recharges by the tree. It also patrols, beeps little tunes, dances along when the
+droplet dances, cheers, plays tag, and wakes the droplet with a pat on a morning nap. Its battery runs down over
+about 15 minutes of work; it then docks at its charging station in the back left corner of the
+plaza (across from the nest) until it is full. It keeps to itself between jobs, and comes over
+only when there is a reason: care, play, or guarding. Neither character ever goes into the water.
 
-## Use
-- `./install.sh` builds the host and installs the login item `local.checker-water`.
-- `./uninstall.sh` removes it.
-- Log: `player.log` (frame timing per screen every 10 s).
-- Tuning: `CFG` at the top of `web/water.js`.
-- Preview in a browser: serve `web/` (for example `python3 -m http.server -d web`). Add `?debug`
-  for a HUD, `?rain` for frequent droplets, `?theme=night` or `?theme=day`, and
-  `?character=none`.
+**Moods and forms.** When it is overjoyed the droplet sometimes sprouts glowing wings and flies
+for a few seconds. When it is upset it turns red, grows little devil horns, steams and throws
+tantrums, until it is cheered up. Sick, it turns a little green and droops; low on energy, its
+eyelids hang heavy. It also stretches, catches snowflakes and snuggles up to Sprig. What it
+chooses depends on the time of day: dawn is for waking slowly, mornings and afternoons for play,
+evenings for winding down, and nights for sleep.
+
+**Battles.** Every so often in the day, or from the Battle button, the two have a friendly
+battle, turn by turn, 30 HP each. The droplet's moves are Splash Tackle, Bubble Barrage, Frost
+Breath (which may freeze Sprig for a turn), Cute Charm (Sprig may be too charmed to move) and Tidal
+Wave. Sprig's are Zap Spark, Snowball Toss, Jingle Shield (halves the next hit and heals a
+little), Spin Sweep and Candy Cannon. The loser gets dizzy, the winner celebrates, and then they
+make up, which cheers them both. It is staged like a monster-battle game: a striped wipe and a
+VS banner open it, cinematic bars close in and the camera leans in, each move charges up first,
+hits shake the camera, flash the screen and make the target flicker, damage numbers pop up, and
+some hits are critical or super effective. Several moves have full-screen effects: a wave sweeps
+across for Tidal Wave, frost creeps in for Frost Breath, the screen flickers for Zap Spark, speed
+lines rush in for Splash Tackle, Spin Sweep and Candy Cannon, and a pink haze rises for Cute Charm.
+A K.O. banner ends it. The wings are a 3D mesh on the droplet's back, so they turn with it.
+
+**Styles.** Both characters can be restyled: the droplet as Ocean, Mint, Berry or Sunny, and Sprig
+as Elf, Snowy, Gold or Night. The presets are in `web/styles.js`; add one there (and to the host's
+menu list) for a new look. In a preview, `setStyle('droplet', 'berry')` or
+`setStyle('helper', 'gold')` switches them, and `petBattle()` starts a battle.
 
 ## Swapping the character
 Characters are drawings in `web/characters/`. Copy `droplet-hero.js`, change its name and drawing,
