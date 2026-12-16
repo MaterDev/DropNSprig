@@ -22,8 +22,7 @@ squash-and-stretch spring, and its animation library is: idle, wander, lookAroun
 **Sun and moon.** The sun rises low on the left at the real sunrise for the date (worked out
 for about 40 degrees north), climbs quickly, stays high as it crosses the view, and sets red on the right. The moon is
 small and sits in the top right corner from a little after sunset until a little before dawn,
-fading in and out there, and shows its real phase. Hover over either one for
-a caption (rise and set times, or the phase and how much is lit); click it and it glows, and the
+fading in and out there, and shows its real phase. Click either one and it glows, and the
 droplet looks up at it. The light on everything comes from whichever is up.
 
 **Freezing.** The droplet starts the morning clear and liquid, frosts over in patches through

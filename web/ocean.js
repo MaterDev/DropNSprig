@@ -1719,37 +1719,14 @@ async function main() {
     }
     return null;
   }
-  const fmtTime = (h) => { h = ((h % 24) + 24) % 24; const H = Math.floor(h), M = Math.round((h - H) * 60) % 60; return `${(H + 11) % 12 + 1}:${String(M).padStart(2, '0')} ${H < 12 ? 'am' : 'pm'}`; };
-  function phaseName(p) {
-    const lit = 0.5 - 0.5 * Math.cos(p * 2 * Math.PI), wax = p < 0.5;
-    if (lit < 0.03) return 'New moon'; if (lit > 0.97) return 'Full moon';
-    if (Math.abs(lit - 0.5) < 0.06) return wax ? 'First quarter' : 'Last quarter';
-    return (wax ? 'Waxing ' : 'Waning ') + (lit < 0.5 ? 'crescent' : 'gibbous');
-  }
-  const skyCap = document.createElement('div');
-  skyCap.dataset.testid = 'sky-caption';
-  skyCap.style.cssText = 'position:fixed;pointer-events:none;padding:6px 11px;border-radius:12px;font:500 12px/1.35 -apple-system,system-ui,sans-serif;color:#fff;background:rgba(30,34,48,.38);backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);border:1px solid rgba(255,255,255,.22);opacity:0;transition:opacity .35s;white-space:nowrap;transform:translate(-50%,0);z-index:5';
-  document.body.appendChild(skyCap);
-  let capUntil = 0;
-  function showSkyCaption(o) {
-    const illum = Math.round((0.5 - 0.5 * Math.cos(sky.phase * 2 * Math.PI)) * 100);
-    skyCap.innerHTML = o.name === 'sun'
-      ? `<b data-testid="sky-caption-title">Sun</b><br><span data-testid="sky-caption-detail">rose ${fmtTime(sky.rise)} · sets ${fmtTime(sky.set)}</span>`
-      : `<b data-testid="sky-caption-title">${phaseName(sky.phase)}</b><br><span data-testid="sky-caption-detail">${illum}% lit · sets ${fmtTime(sky.rise - 0.75)}</span>`;
-    skyCap.style.left = `${o.sx}px`; skyCap.style.top = `${o.sy + o.r + 6}px`; skyCap.style.opacity = '1';
-    capUntil = clock + 3.5;
-  }
   function skyPointer() {
     const o = ptr.inside ? orbAt(ptr.x, ptr.y) : null;
     sky.hover = o ? o.name : null;
-    if (o) showSkyCaption(o);
-    if (clock > capUntil) skyCap.style.opacity = '0';
   }
   let onOrb = null;
   function skyClick(x, y) {
     const o = orbAt(x, y); if (!o) return false;
     if (o.name === 'sun') sky.sunGlow = 1.4; else sky.moonGlow = 1.4;
-    showSkyCaption(o);
     if (onOrb) onOrb(o.name);
     return true;
   }
