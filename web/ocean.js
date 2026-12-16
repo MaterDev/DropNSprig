@@ -1,6 +1,6 @@
 // Ocean scene: a 3D wallpaper. A checker plaza floats in a Gerstner-wave ocean under a sunny sky;
-// a jelly droplet lives on it, hopping, dancing, napping and swimming. Rain runs down the glass in
-// front. The look follows the time of day: a dreamy morning, a normal day, a golden dusk and an eerie
+// a jelly droplet lives on it, hopping, dancing, napping and swimming.
+// The look follows the time of day: a dreamy morning, a normal day, a golden dusk and an eerie
 // night. Rendered live with WebGPU at the screen's own rate.
 (() => {
 const q = new URLSearchParams(location.search);
@@ -27,7 +27,6 @@ const CFG = {
   island: [-20, -330, 75, 11, 40],
   snowFlakes: 6000,      // falling snow (Christmas)
   icebergs: [[-38, -60, 4, 0.3], [34, -80, 6, 1.4], [40, -32, 2.5, 2.2], [-75, -140, 9, 0.9], [100, -190, 12, 2.8], [-20, -26, 1.6, 1.9]],   // x, z, size, yaw
-  glass: true,           // rain running down the glass in front (subtle)
   renderScale: null,     // 3D resolution relative to the screen; null = automatic (0.6 on Retina)
   targetFps: 60,         // the screen with the droplet
   idleFps: 30,           // screens without it
@@ -42,9 +41,7 @@ const CFG = {
   camTarget: [2.6, 1.4, -2.5], camRadius: 15.5, camHeight: 4.6, fovY: 44,
   // droplet
   blobSize: 1.55, hopTime: 0.46, maxHop: 1.7,
-  // glass
-  glassBeadsPerMpx: 0.5, glassMaxBeads: 400, glassPourEvery: [9, 16], glassPourDrops: [2, 12],
-  glassRunR: 6.5, glassLens: 1.7, glassAberration: 0.07,
+  // lens
   lensAberration: 0.0005,   // the camera's own slight colour fringe toward the edges
 };
 function norm(v) { const l = Math.hypot(...v); return v.map((x) => x / l); }
@@ -650,54 +647,13 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
 }
 `;
 
-// Drops on the glass, drawn as lenses into an offset texture plus a tint texture.
-const WGSL_LENS = /* wgsl */`
-struct LU { viewport : vec2f, lens : f32, _pad : f32 };
-@group(0) @binding(0) var<uniform> U : LU;
-struct VOut { @builtin(position) pos : vec4f, @location(0) d : vec2f, @location(1) r : vec2f, @location(2) prm : vec4f };
-struct FOut { @location(0) lens : vec4f, @location(1) tint : vec4f };
-@vertex
-fn vs(@builtin(vertex_index) vi : u32, @location(0) drop : vec4f, @location(1) prm : vec4f) -> VOut {
-  var corners = array<vec2f, 6>(vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1), vec2f(-1,1), vec2f(1,-1), vec2f(1,1));
-  let c = corners[vi];
-  let p = drop.xy + c * drop.zw * 1.15;
-  var o : VOut;
-  o.pos = vec4f(p.x / U.viewport.x * 2.0 - 1.0, 1.0 - p.y / U.viewport.y * 2.0, 0.0, 1.0);
-  o.d = c * 1.15; o.r = drop.zw; o.prm = prm;
-  return o;
-}
-fn hue(hh : f32) -> vec3f {
-  let k = vec3f(0.0, 2.0 / 3.0, 1.0 / 3.0);
-  return clamp(abs(fract(hh + k) * 6.0 - 3.0) - 1.0, vec3f(0.0), vec3f(1.0));
-}
-@fragment
-fn fs(i : VOut) -> FOut {
-  var d = i.d;
-  var o : FOut;
-  let streak = i.prm.w > 0.5;
-  if (!streak) { d.y = select(d.y * 1.1, d.y * 0.92, d.y > 0.0); }
-  let l = select(length(d), abs(d.x), streak);
-  if (l > 1.0 || (streak && abs(d.y) > 1.0)) { discard; }
-  var off = -d * i.r * U.lens * i.prm.x;
-  if (streak) { off = vec2f(-d.x * i.r.x * U.lens * i.prm.x, 0.0); }
-  let rim = smoothstep(0.62, 1.0, l);
-  let glint = select(smoothstep(0.34, 0.0, length(d - vec2f(-0.32, -0.42))), smoothstep(0.5, 0.0, abs(d.x + 0.35)) * 0.5, streak);
-  let shade = (glint * 0.45 - rim * 0.22 + d.y * 0.08 * f32(!streak)) * i.prm.z;
-  o.lens = vec4f(off, 1.0, shade);
-  o.tint = vec4f(mix(vec3f(1.0), hue(i.prm.y), 0.2), select(0.25, 0.06, streak));
-  return o;
-}
-`;
-
 const WGSL_COMPOSITE = /* wgsl */`
-struct CU { viewport : vec2f, flash : f32, glassAb : f32, lensAb : f32, grain : f32, glow : f32, time : f32,
+struct CU { viewport : vec2f, flash : f32, _pad0 : f32, lensAb : f32, grain : f32, glow : f32, time : f32,
   tint : vec4f,    // colour tint rgb, exposure
   look : vec4f,    // saturation, contrast, vignette, frost on the glass (0 to 1)
   lift : vec4f };  // added haze rgb, unused
 @group(0) @binding(0) var<uniform> U : CU;
 @group(0) @binding(1) var sceneTex : texture_2d<f32>;
-@group(0) @binding(2) var lensTex : texture_2d<f32>;
-@group(0) @binding(3) var tintTex : texture_2d<f32>;
 @group(0) @binding(4) var samp : sampler;
 fn fh(p : vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.103)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
 fn fn2(p : vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
@@ -708,18 +664,13 @@ fn fn2(p : vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (
 }
 @fragment fn fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {
   let uv0 = pos.xy / U.viewport;
-  let glass = textureSampleLevel(lensTex, samp, uv0, 0.0);
-  // The camera lens splits colour slightly toward the edges; drops on the glass split it more.
+  // The camera lens splits colour slightly toward the edges.
   let c = uv0 - 0.5;
   let edge = c * dot(c, c) * U.lensAb * 40.0;
-  let g = glass.xy / U.viewport;
-  let r = textureSampleLevel(sceneTex, samp, clamp(uv0 + g * (1.0 - U.glassAb) - edge, vec2f(0.0), vec2f(1.0)), 0.0).r;
-  let gg = textureSampleLevel(sceneTex, samp, clamp(uv0 + g, vec2f(0.0), vec2f(1.0)), 0.0).g;
-  let b = textureSampleLevel(sceneTex, samp, clamp(uv0 + g * (1.0 + U.glassAb) + edge, vec2f(0.0), vec2f(1.0)), 0.0).b;
+  let r = textureSampleLevel(sceneTex, samp, clamp(uv0 - edge, vec2f(0.0), vec2f(1.0)), 0.0).r;
+  let gg = textureSampleLevel(sceneTex, samp, uv0, 0.0).g;
+  let b = textureSampleLevel(sceneTex, samp, clamp(uv0 + edge, vec2f(0.0), vec2f(1.0)), 0.0).b;
   var col = vec3f(r, gg, b);
-  let tint = textureSampleLevel(tintTex, samp, uv0, 0.0);
-  col *= mix(vec3f(1.0), tint.rgb, tint.a);
-  col += vec3f(max(glass.w, 0.0)) - vec3f(max(-glass.w, 0.0)) * col;
   // The hour's grade. A soft glow (morning) spreads bright areas into their surroundings.
   if (U.glow > 0.001) {
     var acc = vec3f(0.0);
@@ -1232,18 +1183,7 @@ async function main() {
   }
   const oceanI = upload(new Uint32Array(oi), GPUBufferUsage.INDEX);
 
-  // Glass lens pipeline and composite
-  const lensMod = device.createShaderModule({ code: WGSL_LENS });
-  const lensPipe = device.createRenderPipeline({ layout: 'auto',
-    vertex: { module: lensMod, entryPoint: 'vs', buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: [
-      { shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }] },
-    fragment: { module: lensMod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }, { format: 'rgba8unorm' }] },
-    primitive: { topology: 'triangle-list' } });
-  const lensU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const lensBg = device.createBindGroup({ layout: lensPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: lensU } }] });
-  const MAX_GLASS = 7000;
-  const glassBuf = device.createBuffer({ size: MAX_GLASS * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-  const glassData = new Float32Array(MAX_GLASS * 8);
+  // Composite: grade, glow, frost and grain onto the screen
   const compMod = device.createShaderModule({ code: WGSL_COMPOSITE });
   const compPipe = device.createRenderPipeline({ layout: 'auto',
     vertex: { module: compMod, entryPoint: 'vs' }, fragment: { module: compMod, entryPoint: 'fs', targets: [{ format }] },
@@ -1251,25 +1191,21 @@ async function main() {
   const compU = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
-  let lensCleared = false, dpr = 1, msaaTex, depthTex, sceneTex, lensTex, tintTex, compBg;
+  let dpr = 1, msaaTex, depthTex, sceneTex, compBg;
   function build() {
     dpr = window.devicePixelRatio || 1;
     const cw = Math.max(1, Math.round(innerWidth * dpr)), chh = Math.max(1, Math.round(innerHeight * dpr));
     if (canvas.width === cw && canvas.height === chh && sceneTex) return;
     canvas.width = cw; canvas.height = chh;
-    for (const t of [msaaTex, depthTex, sceneTex, lensTex, tintTex]) t?.destroy();
+    for (const t of [msaaTex, depthTex, sceneTex]) t?.destroy();
     const scale = CFG.renderScale || (dpr >= 2 ? 0.62 : 0.8);
     const rw = Math.max(1, Math.round(cw * scale)), rh = Math.max(1, Math.round(chh * scale));
-    lensCleared = false;
     msaaTex = device.createTexture({ size: [rw, rh], format: SC_FMT, sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     depthTex = device.createTexture({ size: [rw, rh], format: 'depth24plus', sampleCount: MSAA, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     sceneTex = device.createTexture({ size: [rw, rh], format: SC_FMT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-    const hw = Math.ceil(cw / 2), hh = Math.ceil(chh / 2);
-    lensTex = device.createTexture({ size: [hw, hh], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-    tintTex = device.createTexture({ size: [hw, hh], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     compBg = device.createBindGroup({ layout: compPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: compU } }, { binding: 1, resource: sceneTex.createView() },
-      { binding: 2, resource: lensTex.createView() }, { binding: 3, resource: tintTex.createView() }, { binding: 4, resource: sampler }] });
+      { binding: 4, resource: sampler }] });
     log(`ocean scene ${rw}x${rh} drawn for ${cw}x${chh} (dpr ${dpr}), msaa ${MSAA}, ocean ${OCEAN_N}x${OCEAN_N}`);
   }
   build();
@@ -1928,54 +1864,6 @@ async function main() {
   }
   window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, poop: () => startAct('poop') };   // for trying animations
 
-  // ---------------- glass physics (as in the pool scene)
-  const beads = [], runners = [], streaks = [], pending = [];
-  let nextPour = rnd(1, 3);
-  function glassStep(dt, t) {
-    const Wc = innerWidth, Hc = innerHeight;
-    if (beads.length < CFG.glassMaxBeads && Math.random() < CFG.glassBeadsPerMpx * Wc * Hc / 1e6 * dt)
-      beads.push({ hue: Math.random(), x: rnd(0, Wc), y: rnd(0, Hc), r: 0, target: Math.random() < 0.8 ? rnd(1.5, 3.5) : rnd(4, 7), life: rnd(90, 240) });
-    if (t >= nextPour) {
-      const I = Math.random() ** 1.4;
-      const n = Math.round(CFG.glassPourDrops[0] + I * (CFG.glassPourDrops[1] - CFG.glassPourDrops[0]));
-      const span = rnd(0.6, 1.4) + I * 1.2;
-      for (let k = 0; k < n; k++) pending.push({ at: t + rnd(0, span), x: rnd(0.02, 0.98) * Wc, r: CFG.glassRunR * rnd(1.0, 1.2 + 0.8 * I), vy: rnd(60, 140 + 140 * I) });
-      if (CFG.glass && I > 0.6 && b.act && ['idle', 'wander', 'lookAround'].includes(b.act.name) && !b.swim) startAct('surprised');
-      nextPour = t + rnd(CFG.glassPourEvery[0], CFG.glassPourEvery[1]);
-    }
-    for (let k = pending.length - 1; k >= 0; k--) { const p = pending[k]; if (t < p.at) continue;
-      runners.push({ hue: Math.random(), x: p.x, y: -p.r * 2 - rnd(0, 30), r: p.r, vy: p.vy, wander: rnd(0, 6.28), trailAt: 0, stick: 0, streakAt: 0, streakLife: rnd(3, 6) }); pending.splice(k, 1); }
-    for (let i = beads.length - 1; i >= 0; i--) { const bd = beads[i]; bd.life -= dt;
-      bd.r += ((bd.life > 0 ? bd.target : 0) - bd.r) * (1 - Math.exp(-dt * (bd.life > 0 ? 2 : 0.3))); if (bd.life <= 0 && bd.r < 0.3) beads.splice(i, 1); }
-    for (let i = streaks.length - 1; i >= 0; i--) { streaks[i].life -= dt; if (streaks[i].life <= 0) streaks.splice(i, 1); }
-    for (let i = runners.length - 1; i >= 0; i--) {
-      const d = runners[i];
-      if (d.r > CFG.glassRunR * 0.85) {
-        if (d.stick > 0) { d.stick -= dt; d.vy *= Math.exp(-dt * 12); }
-        else if (Math.random() < dt * 0.35) d.stick = rnd(0.05, 0.25);
-        else d.vy += (900 * (d.r - CFG.glassRunR * 0.85) / d.r - 2.2 * d.vy) * dt;
-        d.vy = Math.min(d.vy, 320);
-      } else d.vy *= Math.exp(-dt * 6);
-      d.wander += dt * rnd(0.5, 1.5);
-      d.x += Math.sin(d.wander) * d.vy * 0.05 * dt;
-      const dy = d.vy * dt; d.y += dy; d.trailAt += dy; d.streakAt += dy;
-      while (d.streakAt > 4) { d.streakAt -= 4; if (streaks.length < 5200) streaks.push({ x: d.x, y: d.y - d.r * 0.6 - d.streakAt, w: d.r * 0.42, life: d.streakLife, max: d.streakLife, hue: d.hue }); }
-      if (d.trailAt > rnd(5, 10) && d.vy > 5) { d.trailAt = 0; const rb = rnd(1.4, 2.8);
-        if (d.r > rb * 1.5 && beads.length < CFG.glassMaxBeads) { beads.push({ hue: d.hue + rnd(-0.05, 0.05), x: d.x + rnd(-1, 1), y: d.y - d.r * 0.9, r: rb, target: rb, life: rnd(30, 80) }); d.r = Math.sqrt(d.r * d.r - rb * rb * 0.5); } }
-      for (let j = beads.length - 1; j >= 0; j--) { const bd = beads[j], ex = bd.x - d.x, ey = bd.y - d.y;
-        if (ex * ex + ey * ey < (d.r + bd.r * 0.7) ** 2 && ey > -d.r * 0.5) { d.r = Math.sqrt(d.r * d.r + bd.r * bd.r); beads.splice(j, 1); } }
-      if (d.y - d.r > Hc || (d.vy < 1 && d.r < CFG.glassRunR * 0.6)) { if (d.y - d.r <= Hc) beads.push({ hue: d.hue, x: d.x, y: d.y, r: d.r, target: d.r, life: rnd(30, 60) }); runners.splice(i, 1); }
-    }
-    let n = 0;
-    const put = (x, y, rx, ry, hue = 0, strength = 1, shade = 1, streak = 0) => { if (n < MAX_GLASS) { const o = n * 8;
-      glassData.set([x * dpr, y * dpr, rx * dpr, ry * dpr, strength, hue, shade, streak], o); n++; } };
-    for (const st of streaks) { const k = st.life / st.max; put(st.x, st.y, st.w * (0.5 + 0.5 * k), 4.5, st.hue, 0.3 * k, 0.3 * k, 1); }
-    for (const bd of beads) if (bd.r > 0.4) put(bd.x, bd.y, bd.r, bd.r, bd.hue);
-    for (const d of runners) put(d.x, d.y, d.r * (1 - Math.min(d.vy, 320) / 1400), d.r * (1 + Math.min(d.vy, 320) / 450), d.hue);
-    if (n) device.queue.writeBuffer(glassBuf, 0, glassData, 0, n * 8);
-    return n;
-  }
-
   // ---------------- frame
   const su = new Float32Array(136);
   let last = performance.now(), clock = 0;
@@ -2077,17 +1965,8 @@ async function main() {
     }
     sp.end();
 
-    const nGlass = CFG.glass ? glassStep(dt, clock) : 0;
-    if (CFG.glass || !lensCleared) { lensCleared = true;
-    device.queue.writeBuffer(lensU, 0, new Float32Array([canvas.width, canvas.height, CFG.glassLens, 0]));
-    const lp = enc.beginRenderPass({ colorAttachments: [
-      { view: lensTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-      { view: tintTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] }] });
-    if (nGlass) { lp.setPipeline(lensPipe); lp.setBindGroup(0, lensBg); lp.setVertexBuffer(0, glassBuf); lp.draw(6, nGlass); }
-    lp.end(); }
-
     const G2 = tod.cur;
-    device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, tod.flash, CFG.glassAberration, CFG.lensAberration, G2.grain, G2.glow, clock,
+    device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, tod.flash, 0, CFG.lensAberration, G2.grain, G2.glow, clock,
       ...G2.tint, G2.exposure, G2.sat, G2.contrast, G2.vignette, frostNow(), ...G2.lift, 0]));
     const cp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
     cp.setPipeline(compPipe); cp.setBindGroup(0, compBg); cp.draw(3); cp.end();

@@ -7,7 +7,7 @@ subsurface-lit crests, sun glitter, foam where the waves fold (the Jacobian) and
 and distance fog. A jelly droplet lives on the plaza. It moves by ballistic hops with a
 squash-and-stretch spring, and its animation library is: idle, wander, lookAround, dance, spin, nap
 (always at night), swim (dives in and bobs on the waves), surprised (at heavy pours) and curious
-(visits a resting pointer, and watches it while it moves). Rain runs down the glass in front.
+(visits a resting pointer, and watches it while it moves).
 
 **Time of day.** The look follows the Mac's clock, blending between four looks:
 - **Morning** (about 6:30 to 9) is dreamlike: a pastel sky, a low gold sun, soft haze and glow,
