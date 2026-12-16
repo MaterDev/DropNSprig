@@ -391,10 +391,12 @@ fn face(lp : vec3f) -> vec4f {
   let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
   col = mix(col, skyQ(reflect(-V, n), false), F * 0.7);
   let Hh = normalize(L + V);
-  col += vec3f(1.0) * (pow(max(dot(n, Hh), 0.0), 220.0) * 1.2 + pow(max(dot(n, Hh), 0.0), 24.0) * 0.08);
+  // Highlights fade out toward the outline: a low sun would otherwise leave hard dots on the edge.
+  let front = smoothstep(0.2, 0.55, max(dot(n, V), 0.0));
+  col += mix(vec3f(1.0), S.sunC.xyz, 0.5) * (pow(max(dot(n, Hh), 0.0), 70.0) * 0.55 + pow(max(dot(n, Hh), 0.0), 18.0) * 0.06) * front * S.sunC.w;
   // A soft studio highlight up-left, as in the 2D drawing.
   let hl = normalize(vec3f(-0.6, 0.7, 0.5));
-  col += vec3f(1.0) * pow(max(dot(reflect(-V, n), hl), 0.0), 40.0) * 0.45;
+  col += vec3f(1.0) * pow(max(dot(reflect(-V, n), hl), 0.0), 30.0) * 0.38 * front;
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
   return vec4f(fogged(col, i.wp) + S.colorA.xyz * 0.24 * S.deepC.w, 1.0);   // a faint glow of its own in the dark
