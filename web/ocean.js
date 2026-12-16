@@ -1096,8 +1096,11 @@ async function main() {
   };
   window.petFeed = () => {
     if (!b.present || pet.foods.filter((f) => f.eaten < 0).length >= 3) return;
-    const a = rnd(0, 6.28), d = rnd(1.6, 2.8);
-    const x = clamp(b.x + Math.cos(a) * d, -P + 0.8, P - 0.8), z = clamp(b.z + Math.sin(a) * d, -P + 0.8, P - 0.8);
+    let x = 0, z = 0;
+    for (let k = 0; k < 30; k++) {
+      [x, z] = spot(0.9);
+      if (Math.hypot(x - b.x, z - b.z) > 1.4 && pet.foods.every((f) => Math.hypot(x - f.x, z - f.z) > 1)) break;
+    }
     pet.foods.push({ x, y: 7, z, vy: 0, spin: rnd(0, 6), landed: false, eaten: -1 });
     b.expr = 3; b.mouthT = 1; b.yawT = Math.atan2(x - b.x, z - b.z);
     setTimeout(() => startAct('eat'), 500);
@@ -1181,6 +1184,8 @@ async function main() {
         <span class="pp-badge" data-testid="pet-panel-clean-count"></span></span>
       <span class="pp-more" data-testid="pet-panel-clean-label">Clean up</span></div>`;
   if (!SAVER) document.body.appendChild(panel);
+  const showPanel = () => { panel.style.display = b.present && !SAVER ? '' : 'none'; };
+  showPanel();
   const pfFood = panel.querySelector('[data-testid=pet-panel-food]'), pfMood = panel.querySelector('[data-testid=pet-panel-mood]');
   const pfBadge = panel.querySelector('[data-testid=pet-panel-clean-count]'), pfClean = panel.querySelector('[data-action=clean]');
   const q1 = (t) => panel.querySelector(`[data-testid=${t}]`);
@@ -1341,14 +1346,14 @@ async function main() {
   function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
   function project(x, y, z) { const m = cam.vp; const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w]; }
   window.setNeighbors = (left, right) => { b.nb = { left: !!left, right: !!right }; };
-  window.dropletHome = (here) => { b.present = !!here; if (here) { b.x = -2.6; b.z = 0.8; b.y = CFG.plazaTop; b.air = false; startAct('idle'); } divisor = 0; };
+  window.dropletHome = (here) => { b.present = !!here; showPanel(); if (here) { b.x = -2.6; b.z = 0.8; b.y = CFG.plazaTop; b.air = false; startAct('idle'); } divisor = 0; };
   window.dropletArrive = (fromSide) => {   // fly in from that side of this screen and land on the plaza
     const sgn = fromSide === 'left' ? -1 : 1;
     const land = [clamp(sgn * 2.5 + rnd(-1, 1), -P + 1, P - 1), rnd(-2, 2)];
     const T = 1.1;
     b.x = land[0] + cam.right[0] * sgn * 13; b.z = land[1] + cam.right[2] * sgn * 13; b.y = 5;
     b.vx = (land[0] - b.x) / T; b.vz = (land[1] - b.z) / T; b.vy = (CFG.plazaTop - b.y) / T + G * T / 2;
-    b.air = true; b.swim = false; b.present = true; b.expr = 1; b.mouthT = 1; b.yawT = Math.atan2(b.vx, b.vz);
+    b.air = true; b.swim = false; b.present = true; showPanel(); b.expr = 1; b.mouthT = 1; b.yawT = Math.atan2(b.vx, b.vz);
     b.act = { name: 'idle', t: 0 }; LIB.idle.start(b.act); divisor = 0;
   };
   LIB.travel = { start(a) { a.sgn = b.nb.left && b.nb.right ? (Math.random() < 0.5 ? -1 : 1) : b.nb.left ? -1 : 1; a.phase = 0; b.expr = 1; b.mouthT = 1; b.allowWater = true; },
@@ -1360,7 +1365,7 @@ async function main() {
         b.air = true; b.svy += 3.5; a.phase = 1;
       } else if (a.phase === 1) {
         const [nx, ny] = project(b.x, b.y + 0.5, b.z);
-        if (Math.abs(nx) > 1.2 || ny < -1.3) { b.present = false; post({ leave: a.sgn < 0 ? 'left' : 'right' }); a.phase = 2; }
+        if (Math.abs(nx) > 1.2 || ny < -1.3) { b.present = false; showPanel(); post({ leave: a.sgn < 0 ? 'left' : 'right' }); a.phase = 2; }
       }
       return a.phase === 2;
     } };
