@@ -71,9 +71,21 @@ stands guard beside the nest and sweeps its gaze across the dark; the eyes watch
 slink away when it looks at them. When lightning strikes, the droplet hides behind it. In the
 afternoon it recharges by the tree. It also patrols, beeps little tunes, dances along when the
 droplet dances, cheers, plays tag, and wakes the droplet with a pat on a morning nap. Its battery runs down over
-about 15 minutes of work; it then docks at its charging station in the back left corner of the
-plaza (across from the nest) until it is full. It keeps to itself between jobs, and comes over
-only when there is a reason: care, play, or guarding. Neither character ever goes into the water.
+about two and a half minutes of work; it then docks at its charging station in the back left corner of the
+plaza (across from the nest) and rests for about half a minute until it is full. Low on charge it
+droops and slows down. It keeps to itself between jobs, and comes over
+only when there is a reason: care, play, or guarding. Neither character ever goes into the water,
+and they never pass through each other or push each other about: each has a round footprint, Sprig
+steers around the droplet and floats aside when the droplet is about to land near it, and the
+droplet hops around Sprig. If Sprig's battery dies before it reaches the station, it slumps on the
+grass with its eyes off; the droplet notices, hops over, and lobs it a little battery that bonks
+it awake, and Sprig thanks it with a spin, beeps and hearts before going to charge.
+
+**Defence mode.** On patrol and on guard Sprig transforms: its elf hat folds away under a helmet
+with a crest, an amber visor bar lights up, shoulder plates and a round shield come out. By day it
+patrols a loop round the plaza's edge, stopping to scan at each corner. At night it walks a loop
+round the nest while the droplet sleeps, or round the droplet while it is up, with a searchlight
+that sweeps the grass where it looks.
 
 **Moods and forms.** When it is overjoyed the droplet sometimes sprouts glowing wings and flies
 for a few seconds. When it is upset it turns red, grows little devil horns, steams and throws

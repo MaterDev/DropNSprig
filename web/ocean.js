@@ -108,7 +108,7 @@ struct Scene {
   sunD     : vec4f,   // the sun's disc: direction, how much is above the horizon
   moonD    : vec4f,   // the moon's disc: direction, phase (0 new, 0.5 full)
   orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, unused
-  bot      : vec4f,   // the robot helper: base x, y, z, shown (0 or 1)
+  bot      : vec4f,   // the robot helper: base x, y, z; w: 0 absent, 2 present, or 10 + its gaze angle while in guard mode (searchlight)
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -346,7 +346,8 @@ fn snowAt(p : vec2f) -> f32 {
   let sr = 0.32 * S.faceB.w * 1.6 + S.blob.w * 0.25;
   var shadow = 0.32 * exp(-dot(bd, bd) / (sr * sr)) / (1.0 + S.blob.w * 1.2);
   let rd = i.wp.xz - S.bot.xz;
-  shadow += 0.3 * S.bot.w * exp(-dot(rd, rd) / 0.2) / (1.0 + max(S.bot.y - S.camFwd.w, 0.0) * 2.0);
+  let botOn = select(0.0, 1.0, S.bot.w > 1.0);
+  shadow += 0.3 * botOn * exp(-dot(rd, rd) / 0.2) / (1.0 + max(S.bot.y - S.camFwd.w, 0.0) * 2.0);
   // Sides: a lip of turf, then earth, darker and wet near the waterline.
   var side = mix(vec3f(0.4, 0.28, 0.18), vec3f(0.24, 0.17, 0.12), smoothstep(0.2, -0.6, i.wp.y));
   side *= 0.85 + 0.25 * vnoise(vec2f(i.wp.x + i.wp.z, i.wp.y) * vec2f(3.0, 14.0));
@@ -355,7 +356,16 @@ fn snowAt(p : vec2f) -> f32 {
   // At night the stage keeps a little light: a warm pool around the droplet and a cool rim on the edges.
   let pool = exp(-dot(i.wp.xz - S.blob.xz, i.wp.xz - S.blob.xz) / 7.0);
   let rim = exp(-max(e, 0.0) * 4.0) * 0.6 + exp(-max(e, 0.0) * 0.6) * 0.08;
-  let nightLight = (vec3f(1.0, 0.86, 0.62) * pool * 0.34 + vec3f(0.45, 0.8, 0.9) * rim * 0.22) * S.deepC.w;
+  var nightLight = (vec3f(1.0, 0.86, 0.62) * pool * 0.34 + vec3f(0.45, 0.8, 0.9) * rim * 0.22) * S.deepC.w;
+  // The helper's own faint glow, and in guard mode a searchlight sweeping the grass where it looks.
+  let bd2 = i.wp.xz - S.bot.xz;
+  nightLight += vec3f(0.45, 1.0, 0.8) * 0.12 * botOn * exp(-dot(bd2, bd2) / 0.6) * S.deepC.w;
+  if (S.bot.w > 5.0) {
+    let ga = S.bot.w - 10.0; let gdir = vec2f(sin(ga), cos(ga));
+    let along = dot(bd2, gdir); let across = abs(dot(bd2, vec2f(-gdir.y, gdir.x)));
+    let beam = smoothstep(0.3, 0.9, along) * smoothstep(5.5, 2.5, along) * smoothstep(0.32 * along + 0.1, 0.22 * along, across);
+    nightLight += vec3f(1.0, 0.92, 0.7) * beam * 0.55 * S.deepC.w;
+  }
   return vec4f(fogged(col, i.wp) + nightLight * base, 1.0);
 }
 `;
@@ -625,7 +635,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let sway = sin(S.cam.w * 1.6 + g.x * 0.4 + g.y * 0.3 + g.w * 6.0) * 0.07 + 0.05;
   var push = vec2f(0.0);
   let db = vec2f(g.x, g.y) - S.blob.xz; push += normalize(db + 1e-4) * 0.3 * exp(-dot(db, db) / 0.35);
-  let dr = vec2f(g.x, g.y) - S.bot.xz; push += normalize(dr + 1e-4) * 0.22 * S.bot.w * exp(-dot(dr, dr) / 0.3);
+  let dr = vec2f(g.x, g.y) - S.bot.xz; push += normalize(dr + 1e-4) * 0.22 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(dr, dr) / 0.3);
   p += vec3f(dir.x * 0.25 + sway + push.x, 1.0, dir.y * 0.25 + push.y) * h * up;
   var o : VO; o.wp = p; o.pos = S.viewProj * vec4f(p, 1.0); o.t = up; o.tone = fract(g.w * 13.0); return o;
 }
@@ -633,7 +643,15 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let L = S.sun.xyz;
   var col = mix(vec3f(0.12, 0.28, 0.1), mix(vec3f(0.42, 0.66, 0.26), vec3f(0.62, 0.7, 0.34), i.tone * 0.5), i.t);
   col *= 0.75 + 0.35 * max(L.y, 0.0) + 0.1 * i.t;
-  return vec4f(fogged(col, i.wp), 1.0);
+  // At night: the warm pool around the droplet, and the helper's glow and searchlight, as on the ground.
+  let bd = i.wp.xz - S.blob.xz; let rd = i.wp.xz - S.bot.xz;
+  var nl = vec3f(1.0, 0.86, 0.62) * exp(-dot(bd, bd) / 7.0) * 0.34 + vec3f(0.45, 1.0, 0.8) * 0.12 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(rd, rd) / 0.6);
+  if (S.bot.w > 5.0) {
+    let ga = S.bot.w - 10.0; let gdir = vec2f(sin(ga), cos(ga));
+    let along = dot(rd, gdir); let across = abs(dot(rd, vec2f(-gdir.y, gdir.x)));
+    nl += vec3f(1.0, 0.92, 0.7) * 0.55 * smoothstep(0.3, 0.9, along) * smoothstep(5.5, 2.5, along) * smoothstep(0.32 * along + 0.1, 0.22 * along, across);
+  }
+  return vec4f(fogged(col, i.wp) + nl * S.deepC.w * col * 2.0, 1.0);
 }
 `;
 
@@ -1176,13 +1194,30 @@ function botMeshes(st) {
     const ear = [[0.22 * sx, 0.2, -0.01], [0.32 * sx, 0.26, -0.03], [0.41 * sx, 0.34, -0.06], [0.46 * sx, 0.4, -0.08]];
     head.tube(ear, [0.07, 0.055, 0.03, 0.004], st.body);
   }
-  head.tube([[0, 0.335, 0], [0, 0.37, 0]], [0.215, 0.215], st.hatBand, [-1, 0], 22);        // hat band
-  head.blob([0, 0.355, 0], [0.225, 0.035, 0.225], st.hatBand, [-1, 0]);
+  const hat = meshKit();   // its own part, so it can fold away under the guard helmet
+  hat.tube([[0, 0.335, 0], [0, 0.37, 0]], [0.215, 0.215], st.hatBand, [-1, 0], 22);        // hat band
+  hat.blob([0, 0.355, 0], [0.225, 0.035, 0.225], st.hatBand, [-1, 0]);
   const hp = [], hr = [];
   for (let k = 0; k <= 24; k++) { const t = k / 24; hp.push([0, 0.37 + 0.42 * t - 0.12 * t * t, -0.34 * t * t]); hr.push(0.2 * (1 - t) + 0.012); }
-  head.tube(hp, hr, st.hat, [-1, 0], 16);                                                    // a long hat, flopping back
-  head.blob(hp[24], [0.06, 0.06, 0.06], st.bulb, [-2, 0.7]);                                 // its glowing bulb
-  for (const sx of [-1, 1]) head.tube([[0.1 * sx, 0.36, 0.13], [0.2 * sx, 0.355, 0.1]], [0.012, 0.012], st.hatBand, [-1, 0], 6);
+  hat.tube(hp, hr, st.hat, [-1, 0], 16);                                                    // a long hat, flopping back
+  hat.blob(hp[24], [0.06, 0.06, 0.06], st.bulb, [-2, 0.7]);                                 // its glowing bulb
+  for (const sx of [-1, 1]) hat.tube([[0.1 * sx, 0.36, 0.13], [0.2 * sx, 0.355, 0.1]], [0.012, 0.012], st.hatBand, [-1, 0], 6);
+  // Guard mode: a helmet with a crest, an amber visor bar, shoulder plates and a round shield.
+  const helmet = meshKit();
+  helmet.blob([0, 0.24, -0.01], [0.265, 0.2, 0.245], st.metal, [-3, 0], 22, 12);
+  helmet.lathe([[0.27, 0.2], [0.275, 0.22], [0.27, 0.24]], () => st.trim, [-3, 0], 24);
+  { const cp = [], cr = []; for (let k = 0; k <= 12; k++) { const a = -0.2 + k / 12 * 2.4; cp.push([0, 0.24 + Math.sin(a) * 0.22, Math.cos(a) * 0.24]); cr.push(0.03 + 0.015 * Math.sin(k / 12 * Math.PI)); }
+    helmet.tube(cp, cr, st.trim, [-3, 0], 8); }
+  helmet.blob([0, 0.47, 0], [0.035, 0.035, 0.035], [1, 0.3, 0.2], [-2, 0.2]);   // a beacon on top
+  const visorBar = meshKit();
+  visorBar.tube([[-0.16, 0.2, 0.235], [0.16, 0.2, 0.235]], [0.022, 0.022], [1, 0.55, 0.15], [-2, 1.1], 10);
+  const pad = meshKit();
+  pad.blob([0, 0, 0], [0.12, 0.075, 0.12], st.metal, [-3, 0], 14, 8);
+  pad.lathe([[0.115, -0.01], [0.125, 0.0], [0.115, 0.012]], () => st.trim, [-3, 0], 16);
+  const shield = meshKit();
+  shield.lathe([[0, 0.02], [0.19, 0.0], [0.21, -0.01], [0.2, -0.025], [0, -0.03]], (y) => st.body, [-3, 0], 28);
+  shield.lathe([[0.17, 0.012], [0.215, -0.005], [0.215, -0.02], [0.17, -0.02]], () => st.metal, [-3, 0], 28);
+  shield.blob([0, 0.025, 0], [0.06, 0.02, 0.06], st.bulb, [-2, 0.4]);
   const eye = meshKit();
   eye.blob([0, 0, 0], [0.045, 0.06, 0.02], st.eyes, [-2, 0.3], 12, 8);
   const arm = meshKit();
@@ -1190,7 +1225,8 @@ function botMeshes(st) {
   arm.tube([[0, 0, 0], [0, -0.12, 0], [0, -0.23, 0]], [0.033, 0.03, 0.03], st.metal);
   arm.blob([0, -0.27, 0], [0.065, 0.06, 0.065], st.metal);
   arm.blob([0, -0.22, 0], [0.045, 0.02, 0.045], st.trim);                                     // a cuff
-  return { body: new Float32Array(body.out), head: new Float32Array(head.out), eye: new Float32Array(eye.out), arm: new Float32Array(arm.out) };
+  const F = (k) => new Float32Array(k.out);
+  return { body: F(body), head: F(head), eye: F(eye), arm: F(arm), hat: F(hat), helmet: F(helmet), visorBar: F(visorBar), pad: F(pad), shield: F(shield) };
 }
 // A feathered wing for the droplet (model units; its height is 1). Root at the origin; it spreads out
 // along +x and up, and curls back (-z) toward the tips, so it has depth from every side.
@@ -1216,6 +1252,14 @@ function wingMesh(col) {
   for (let k = 0; k < 6; k++) feather((70 - k * 19) * Math.PI / 180, 0.78 - k * 0.07, 0.075, 0.02 * k);
   for (let k = 0; k < 4; k++) feather((58 - k * 22) * Math.PI / 180, 0.4 - k * 0.04, 0.085, 0.06);   // coverts over the shoulder
   return new Float32Array(out);
+}
+// A little AA battery (the droplet keeps one handy for Sprig). Along y, about 0.3 long.
+function batteryMesh() {
+  const k = meshKit();
+  k.lathe([[0, -0.15], [0.065, -0.15], [0.07, -0.14], [0.07, 0.12], [0.06, 0.13], [0, 0.13]], (y) => y > 0.07 ? [0.12, 0.13, 0.15] : y < -0.1 ? [0.75, 0.77, 0.8] : [0.25, 0.8, 0.42], [-3, 0], 18);
+  k.lathe([[0, 0.13], [0.03, 0.13], [0.03, 0.16], [0, 0.165]], () => [0.95, 0.8, 0.35], [-3, 0], 12);
+  for (const y of [-0.04, 0.02]) k.lathe([[0.071, y - 0.006], [0.071, y + 0.006]], () => [1, 1, 1], [-1, 0], 18);
+  return new Float32Array(k.out);
 }
 // A devil horn for the droplet: base at the origin, curling out and up (in the droplet's model units).
 function hornMesh() {
@@ -1466,6 +1510,7 @@ async function main() {
   const tuftN = tufts.length / 4, tuftV = upload(new Float32Array(tufts), GPUBufferUsage.VERTEX);
   // The helper's parts and the droplet's horns, placed by matrices each frame (up to 12 at once).
   const hornV = upload(hornMesh(), GPUBufferUsage.VERTEX), hornN = hornMesh().length / 11;
+  const battV = upload(batteryMesh(), GPUBufferUsage.VERTEX), battN = batteryMesh().length / 11;
   let wingV, wingN;
   function buildWing() { const m = wingMesh(STYLE.drop().wings.map((v) => v * 0.95)); if (wingV) wingV.destroy(); wingV = upload(m, GPUBufferUsage.VERTEX); wingN = m.length / 11; }
   buildWing();
@@ -1477,7 +1522,7 @@ async function main() {
     botV = Object.fromEntries(Object.entries(botM).map(([k, a]) => [k, upload(a, GPUBufferUsage.VERTEX)]));
   }
   buildBot();
-  const partInst = new Float32Array(16 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const partInst = new Float32Array(24 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const MAXP = 8, MAXF = 4, MAXFX = 280;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
   const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -1787,9 +1832,11 @@ async function main() {
     if (b.air || b.crouch > 0) return false;
     if (!b.allowWater) { const m = P - 0.7; tx = clamp(tx, -m, m); tz = clamp(tz, -m, m); }   // stay on the plaza
     [tx, tz] = pushOutOfTree(tx, tz, 0.75);   // and out of the tree's fence
+    [tx, tz] = clearOfBot(tx, tz);   // and never onto the helper or its station
     let dx = tx - b.x, dz = tz - b.z; const d = Math.hypot(dx, dz);
     const lim = big ? 3.4 : CFG.maxHop;
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
+    [dx, dz] = aroundBot(dx, dz);   // go around the helper, never over or through it
     b.crouch = 0.14; b.syT = 0.72;
     b.pending = { dx, dz, big };
     if (d > 0.05) b.yawT = Math.atan2(dx, dz);
@@ -1797,6 +1844,7 @@ async function main() {
   }
   function launch() {
     const { dx, dz, big } = b.pending; b.pending = null;
+    b.landAt = [b.x + dx, b.z + dz];
     const T = big ? 0.85 : CFG.hopTime;
     const gy = groundAt(b.x + dx, b.z + dz, clock + T);
     b.vx = dx / T; b.vz = dz / T; b.vy = (gy - b.y) / T + G * T / 2;
@@ -2008,10 +2056,10 @@ async function main() {
     giggle: 'Giggling', blep: 'Blep', skyGaze: 'Stargazing', swim: 'Swimming', surprised: 'Startled!', curious: 'Curious', goto: 'On the way',
     eat: 'Eating', petted: 'Being petted', poop: 'Busy…', relieved: 'Relieved', shiver: 'Shivering', mope: 'Moping', travel: 'Off travelling',
     wakeUp: 'Awake!', fly: 'Flying for joy', tantrum: 'Throwing a tantrum', stretch: 'Stretching', catchSnow: 'Catching snowflakes',
-    snuggle: 'Snuggling Sprig', feelSick: 'Feeling poorly', hide: 'Hiding behind Sprig', chase: 'Playing tag', battle: 'Battling' };
-  const BOT_DOING = { hover: 'Hovering nearby', patrol: 'On patrol', beep: 'Beeping a tune', clean: 'Cleaning up', feed: 'Fetching a snack',
-    pet: 'Giving pats', wake: 'Waking it up', guard: 'Standing guard', recharge: 'Recharging', dance: 'Dancing along', cheer: 'Cheering',
-    tag: 'Playing tag', battle: 'Battling' };
+    snuggle: 'Snuggling Sprig', feelSick: 'Feeling poorly', hide: 'Hiding behind Sprig', chase: 'Playing tag', battle: 'Battling', tossBattery: 'Tossing Sprig a battery' };
+  const BOT_DOING = { hover: 'Hovering nearby', patrol: 'On patrol (defence mode)', beep: 'Beeping a tune', clean: 'Cleaning up', feed: 'Fetching a snack',
+    pet: 'Giving pats', wake: 'Waking it up', guard: 'Guarding (defence mode)', recharge: 'Recharging', dance: 'Dancing along', cheer: 'Cheering',
+    tag: 'Playing tag', battle: 'Battling', dead: 'Out of power!', thanks: 'Back on! Thank you!' };
   const ageText = () => { const h = (Date.now() - pet.born) / HOUR; return h < 1 ? 'newborn' : h < 48 ? `${Math.floor(h)} h old` : `${Math.floor(h / 24)} days old`; };
   let panelAt = 0;
   function panelTick() {
@@ -2242,6 +2290,8 @@ async function main() {
     botTick(dt);
     panelTick();
     const a = b.act; a.t += dt;
+    // Sprig ran flat: the droplet notices and helps (unless it is asleep, eating or otherwise busy).
+    if (bot.dead && clock - bot.deadAt > 1.2 && !b.air && !['tossBattery', 'eat', 'poop', 'nap', 'battle', 'wakeUp', 'goto', 'travel'].includes(a.name)) return startAct('tossBattery');
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
       if (clock - ptr.movedAt < 3) b.yawT = Math.atan2(ptr.world[0] - b.x, ptr.world[1] - b.z);
@@ -2317,7 +2367,7 @@ async function main() {
     snuggle: { start(a) { a.phase = 0; b.expr = 1; },
       update(a) {
         if (!bot.on) return true;
-        if (a.phase === 0) { if (toward(a, bot.x, bot.z, 1.05)) { a.phase = 1; a.t1 = a.t; } return a.t > 12; }
+        if (a.phase === 0) { if (toward(a, bot.x, bot.z, TOUCH + 0.12)) { a.phase = 1; a.t1 = a.t; } return a.t > 12; }
         b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); b.leanX = 0.12; b.mouthT = 0.6;
         if (Math.random() < 0.02) addFx(0, (b.x + bot.x) / 2, b.y + 1.2 * SZ, (b.z + bot.z) / 2, 1, 0.2, 0.14, 1, 1.4);
         if (a.t - a.t1 > 4.5) { b.leanX = 0; return true; } return false; } },
@@ -2327,11 +2377,11 @@ async function main() {
     hide: { start(a) { a.phase = 0; b.expr = 3; b.mouthT = 1; },
       update(a) {
         if (!bot.on) return true;
-        const hx = bot.x + cam.fwd[0] * 1.0, hz = bot.z + cam.fwd[2] * 1.0;   // behind the helper, as seen from here
+        const hx = bot.x + cam.fwd[0] * (TOUCH + 0.1), hz = bot.z + cam.fwd[2] * (TOUCH + 0.1);   // behind the helper, as seen from here
         if (a.phase === 0) { if (toward(a, hx, hz, 0.4)) { a.phase = 1; a.t1 = a.t; } return a.t > 6; }
         b.yawT = faceCamera(); b.leanZ = 0.05 * Math.sin(a.t * 30); b.expr = 8;
         if (a.t - a.t1 > 3.5) { b.leanZ = 0; b.expr = 0; return true; } return false; } },
-    chase: { start(a) { b.expr = 1; b.mouthT = 1; }, update(a) { if (!game.on) return true; toward(a, bot.x, bot.z, 0.95); return false; } },
+    chase: { start(a) { b.expr = 1; b.mouthT = 1; }, update(a) { if (!game.on) return true; toward(a, bot.x, bot.z, TOUCH + 0.1); return false; } },
     battle: { start(a) { b.expr = 5; }, update() { return !battle.on; } },
   });
   // What the droplet chooses next: shaped by its forms, its needs, and the time of day.
@@ -2366,15 +2416,51 @@ async function main() {
 
   // ---------------- Sprig, the robot helper
   const BS = 1.45;   // the helper's size
+  // Collision: each has a round footprint, and they never overlap (TOUCH is the closest their centres get).
+  const D_RAD = 0.47 * SZ * 0.92, B_RAD = 0.3 * BS, TOUCH = D_RAD + B_RAD;
+  function collide() {
+    if (!bot.on || !b.present) return;
+    let dx = b.x - bot.x, dz = b.z - bot.z, d = Math.hypot(dx, dz);
+    if (d >= TOUCH) return;
+    if (d < 1e-4) { dx = 1; dz = 0; d = 1; } else { dx /= d; dz /= d; }
+    const over = TOUCH - d, dShare = b.air ? 0.3 : 0;   // a last resort: the helper eases aside; the droplet is never shoved
+    b.x += dx * over * dShare; b.z += dz * over * dShare;
+    bot.x -= dx * over * (1 - dShare); bot.z -= dz * over * (1 - dShare);
+    if (b.air) { const vn = b.vx * dx + b.vz * dz; if (vn < 0) { b.vx -= vn * dx; b.vz -= vn * dz; } }
+    const vb = bot.vx * -dx + bot.vz * -dz; if (vb < 0) { bot.vx += vb * dx; bot.vz += vb * dz; }
+  }
+  // A hop whose path would pass through the helper bends around it (it picks the side it is already on).
+  function aroundBot(dx, dz) {
+    if (!bot.on || !b.present) return [dx, dz];
+    const L = Math.hypot(dx, dz); if (L < 0.05) return [dx, dz];
+    const rx = bot.x - b.x, rz = bot.z - b.z, u = clamp((rx * dx + rz * dz) / (L * L), 0, 1);
+    const cx = b.x + dx * u - bot.x, cz = b.z + dz * u - bot.z;
+    if (Math.hypot(cx, cz) > TOUCH + 0.12) return [dx, dz];
+    const side = (dx * rz - dz * rx) > 0 ? -1 : 1;   // turn away from the side the helper is on
+    for (const ang of [0.5, 0.85, 1.2, 1.6]) {
+      const c = Math.cos(ang * side), sn = Math.sin(ang * side), nx = dx * c - dz * sn, nz = dx * sn + dz * c;
+      const k = Math.min(1, Math.hypot(rx, rz) / L) * 0.9, ex = nx * k, ez = nz * k;   // a shorter hop past it
+      const w = clamp((rx * ex + rz * ez) / (k * k * L * L || 1), 0, 1), qx = b.x + ex * w - bot.x, qz = b.z + ez * w - bot.z;
+      if (Math.hypot(qx, qz) > TOUCH + 0.12 && Math.hypot(b.x + ex - bot.x, b.z + ez - bot.z) > TOUCH + 0.05) return [ex, ez];
+    }
+    return [0, 0];   // nowhere clear: hop in place and try again
+  }
+  // Keep a landing spot clear of the helper and its station.
+  function clearOfBot(x, z) {
+    if (bot.on) { const dx = x - bot.x, dz = z - bot.z, d = Math.hypot(dx, dz) || 1; if (d < TOUCH + 0.05) { x = bot.x + dx / d * (TOUCH + 0.05); z = bot.z + dz / d * (TOUCH + 0.05); } }
+    const sx = x - STATION.x, sz = z - STATION.z, sd = Math.hypot(sx, sz) || 1, sr = STATION.r + D_RAD;
+    if (sd < sr) { x = STATION.x + sx / sd * sr; z = STATION.z + sz / sd * sr; }
+    return [x, z];
+  }
   const bot = { on: false, x: 1.8, z: 1.6, y: CFG.plazaTop + 0.22, vx: 0, vz: 0, tx: null, tz: null, goSpeed: 2, yaw: -0.5, yawT: -0.5,
     pitch: 0, bow: 0, roll: 0, spin: 0, headYaw: 0, headPitch: 0, headPitchT: 0, headScan: null, look: null,
     arms: [{ p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }, { p: 0.1, r: 0.12, pT: 0.1, rT: 0.12 }],
-    eye: { sx: 1, sy: 1, sxT: 1, syT: 1 }, blink: 1, blinkAt: 3, hoverH: 0.22, hoverT: 0.22, carry: null, act: { name: 'hover', t: 0 },
+    armor: 0, armorT: 0, eye: { sx: 1, sy: 1, sxT: 1, syT: 1 }, blink: 1, blinkAt: 3, hoverH: 0.22, hoverT: 0.22, carry: null, act: { name: 'hover', t: 0 },
     battery: 1, lastPet: -99, lastBattle: -150, lastGame: -60, wokeDay: '', recoil: 0, near: 1.1, close: false, thinkAt: 0, wasOn: false };
   function botGo(tx, tz, speed = 2) { bot.tx = tx; bot.tz = tz; bot.goSpeed = speed; return Math.hypot(tx - bot.x, tz - bot.z) < 0.2; }
   function restPose() {
     for (const a of bot.arms) { a.pT = 0.1; a.rT = 0.12; }
-    bot.eye.sxT = 1; bot.eye.syT = 1; bot.hoverT = 0.22; bot.headPitchT = 0; bot.headScan = null; bot.bow = 0; bot.close = false;
+    bot.eye.sxT = 1; bot.eye.syT = 1; bot.hoverT = 0.22; bot.armorT = 0; bot.headPitchT = 0; bot.headScan = null; bot.bow = 0; bot.close = false;
   }
   const happyEyes = () => { bot.eye.sxT = 1.15; bot.eye.syT = 0.45; };
   function beep(v = 0) { addFx2({ kind: 12, x: bot.x + rnd(-0.15, 0.15), y: bot.y + 1.2 * BS, z: bot.z, v, size: 0.12, rise: 0.7, dur: 1.5 }); }
@@ -2391,6 +2477,19 @@ async function main() {
     return best;
   }
   const viewSpot = (m) => { let s; for (let k = 0; k < 20; k++) { s = spot(m); if (inView(...s, 0.75)) break; } return s; };
+  // Walk a list of waypoints in guard mode: go, stop, sweep the head across the dark, go on.
+  function patrolStep(a, speed, pause, dt) {
+    bot.armorT = 1; bot.eye.sxT = 1.2; bot.eye.syT = 0.6; bot.hoverT = 0.3;
+    for (const m of bot.arms) { m.pT = 0.25; m.rT = 0.1; } bot.arms[1].pT = 1.15;   // shield up
+    if (a.i >= a.spots.length) return true;
+    if (a.wait > 0) { a.wait -= dt; bot.headScan = 1.1 * Math.sin((a.t - a.t1) * 1.3); bot.look = a.face; return false; }
+    bot.headScan = 0.25 * Math.sin(a.t * 2); bot.look = null;
+    if (botGo(...a.spots[a.i], speed)) {
+      const [x, z] = a.spots[a.i]; a.i++; a.t1 = a.t; a.wait = pause * rnd(0.8, 1.3);
+      a.face = [x + (x - (a.centre ? a.centre[0] : 0)), z + (z - (a.centre ? a.centre[1] : 0))];   // look outward, away from what it guards
+    }
+    return false;
+  }
   function botStart(name) { bot.act = { name, t: 0 }; restPose(); BOT[name].start(bot.act); }
   const BOT = {
     hover: { start(a) { a.dur = rnd(6, 14);
@@ -2398,9 +2497,13 @@ async function main() {
         a.spot = Math.hypot(bot.x - b.x, bot.z - b.z) > 2.8 && Math.random() < 0.6 ? [bot.x, bot.z] : viewSpot(1.2);
         for (let k = 0; k < 10 && Math.hypot(a.spot[0] - b.x, a.spot[1] - b.z) < 3; k++) a.spot = viewSpot(1.2); },
       update(a) { botGo(...a.spot, 0.9); bot.look = Math.random() < 0.01 ? null : bot.look || [b.x, b.z]; return a.t > a.dur; } },
-    patrol: { start(a) { a.spots = [viewSpot(1.2), viewSpot(1.2), viewSpot(1.2)]; a.i = 0; },
-      update(a) { bot.headScan = 0.8 * Math.sin(a.t * 1.3); bot.look = null;
-        if (botGo(...a.spots[a.i], 1.4)) a.i++; return a.i >= a.spots.length || a.t > 25; } },
+    patrol: { start(a) {   // a loop around the plaza's edge, starting from the nearest corner
+        const m = P - 1.3, ring = [[-m, m * 0.6], [-m * 0.3, m * 0.95], [m * 0.5, m * 0.9], [m, m * 0.2], [m * 0.7, -m * 0.35], [m * 0.1, -m * 0.55], [-m, -m * 0.35]];
+        let i0 = 0; ring.forEach((p, i) => { if (Math.hypot(p[0] - bot.x, p[1] - bot.z) < Math.hypot(ring[i0][0] - bot.x, ring[i0][1] - bot.z)) i0 = i; });
+        const dir = Math.random() < 0.5 ? 1 : -1;
+        a.spots = []; for (let k = 0; k < 4; k++) { let [x, z] = ring[(i0 + dir * k + ring.length * 4) % ring.length]; [x, z] = pushOutOfTree(x, z, 0.6); a.spots.push([x, z]); }
+        a.i = 0; a.wait = 0; },
+      update(a, dt) { return patrolStep(a, 1.3, 1.4, dt) || a.t > 40; } },
     beep: { start(a) { a.next = 0.2; }, update(a) { bot.look = [b.x, b.z]; happyEyes(); bot.hoverT = 0.26 + 0.06 * Math.sin(a.t * 6);
       if (a.t > a.next) { a.next = a.t + rnd(0.35, 0.6); beep(Math.random()); } return a.t > 2.4; } },
     clean: { start(a) { a.p = pet.poops.find((p) => p.clean < 0); a.phase = 0; },
@@ -2441,11 +2544,11 @@ async function main() {
         const dx = bot.x - b.x, dz = bot.z - b.z, d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
         bot.close = true; bot.look = [b.x, b.z];
         if (a.phase === 0) {
-          if (botGo(b.x + ux * 0.88, b.z + uz * 0.88, 1.8) || a.t > 10) { a.phase = 1; a.t1 = a.t;
+          if (botGo(b.x + ux * (TOUCH + 0.04), b.z + uz * (TOUCH + 0.04), 1.8) || a.t > 10) { a.phase = 1; a.t1 = a.t;
             if (a.wake && asleep()) { /* a gentle pat wakes it */ }
             else if (canInteract() && !asleep()) { startAct('petted'); b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); } }
           return a.t > 14; }
-        botGo(b.x + ux * 0.88, b.z + uz * 0.88, 1);
+        botGo(b.x + ux * (TOUCH + 0.04), b.z + uz * (TOUCH + 0.04), 1);
         const k = a.t - a.t1; bot.hoverT = 0.5; bot.arms[0].pT = 1.95 + 0.22 * Math.sin(k * 12); bot.arms[0].rT = -0.15; happyEyes();
         if (k > 2.4) {
           bot.lastPet = clock; if (a.comfort) pet.happy = clamp(pet.happy + 0.15, 0, 1);
@@ -2453,14 +2556,18 @@ async function main() {
           return true; }
         return false; } },
     wake: { start(a) { BOT.pet.start(a); a.wake = true; }, update(a, dt) { return BOT.pet.update(a, dt); } },
-    guard: { start(a) { a.dur = rnd(14, 24); a.reSpot = 0; },
-      update(a) {
+    guard: { start(a) { a.dur = rnd(20, 32); },
+      update(a, dt) {
         const sleeping = asleep();
-        if (sleeping) a.spot = [NEST.x - 2.05, NEST.z + 0.35];   // beside the nest (screen left of it), never in front of the sleeper
-        else if (a.t > a.reSpot) { a.reSpot = a.t + 4; if (!a.spot || Math.hypot(a.spot[0] - b.x, a.spot[1] - b.z) > 3.5) a.spot = spotNearDroplet(2.4); }   // keeps it in sight, without tailing it
-        botGo(...a.spot, 1.4);
-        bot.look = [bot.x - 0.35 * 4, bot.z - 4];   // faces out to the dark sea
-        bot.headScan = 1.15 * Math.sin(a.t * 0.55); bot.eye.sxT = 1.2; bot.eye.syT = 0.6; bot.hoverT = 0.3;
+        // The loop goes round whatever it is protecting: the nest while the droplet sleeps, otherwise the droplet itself.
+        const c = sleeping ? [NEST.x, NEST.z] : [b.x, b.z], r = sleeping ? NEST.r + 1.0 : TOUCH + 1.4;
+        if (!a.spots || a.i >= a.spots.length || Math.hypot(c[0] - a.centre[0], c[1] - a.centre[1]) > 1.5) {
+          a.centre = c; a.spots = []; a.i = 0; a.wait = 0;
+          const a0 = Math.atan2(bot.z - c[1], bot.x - c[0]), dir = a.dir || (a.dir = Math.random() < 0.5 ? 1 : -1), m = P - 0.6;
+          for (let k = 1; k <= 6; k++) { const an = a0 + dir * k * Math.PI / 3; let x = clamp(c[0] + Math.cos(an) * r, -m, m), z = clamp(c[1] + Math.sin(an) * r, -m, m);
+            [x, z] = pushOutOfTree(x, z, 0.6); if (Math.hypot(x - c[0], z - c[1]) > r * 0.7) a.spots.push([x, z]); }
+        }
+        patrolStep(a, 1.1, 2.2, dt);
         // Whatever watches from the dark slinks away when the helper's gaze sweeps over it.
         const lookDir = bot.yaw + bot.headYaw;
         for (const e of EYES) {
@@ -2478,11 +2585,11 @@ async function main() {
         bot.close = true; botGo(STATION.x, STATION.z, 0.5);
         bot.yawT = STATION.yaw; bot.look = null;   // back to the post, facing out
         bot.hoverT = 0.06; bot.eye.syT = 0.25; for (const m of bot.arms) { m.pT = 0.05; m.rT = 0.05; }
-        bot.battery = Math.min(1, bot.battery + dt / 25);
+        bot.battery = Math.min(1, bot.battery + dt / 50);
         if (Math.random() < dt * 14) { const an = rnd(0, 6.28), r = rnd(0.4, 0.47);
           addFx2({ kind: 1, x: STATION.x + Math.cos(an) * r, y: CFG.plazaTop + 0.1, z: STATION.z + Math.sin(an) * r, vy: 0.9, size: 0.06, dur: 0.8 }); }
         if (bot.battery >= 1) { beep(1); return true; }
-        return asleep() || (night > 0.55 && bot.battery > 0.5) || a.t > 70; } },
+        return a.t > 120; } },   // it rests until it is full
     dance: { start(a) { a.spot = spotNearDroplet(2.1); },
       update(a) { botGo(...a.spot, 1.4); bot.look = [b.x, b.z]; happyEyes();
         bot.spin = Math.sin(a.t * 1.4) * 2.5; bot.hoverT = 0.28 + 0.14 * Math.abs(Math.sin(a.t * 3.5));
@@ -2497,8 +2604,7 @@ async function main() {
       update(a, dt) {
         a.ang += dt * (a.t < a.dur ? 0.75 : 0.2);
         botGo(0.6 + Math.cos(a.ang) * 3.2, Math.sin(a.ang) * 3.2, a.t < a.dur ? 2.6 : 0.6); bot.look = null; happyEyes();
-        bot.near = 0.95;
-        if ((a.t > a.dur && Math.hypot(bot.x - b.x, bot.z - b.z) < 1.35) || a.t > a.dur + 5 || !b.act || b.act.name !== 'chase') {
+        if ((a.t > a.dur && Math.hypot(bot.x - b.x, bot.z - b.z) < TOUCH + 0.25) || a.t > a.dur + 5 || !b.act || b.act.name !== 'chase') {
           game.on = false; bot.near = 1.1; bot.lastGame = clock; pet.happy = clamp(pet.happy + 0.1, 0, 1);
           addFx(0, (b.x + bot.x) / 2, b.y + 1.2 * SZ, (b.z + bot.z) / 2, 4, 0.4, 0.15, 1.2, 1.6);
           startAct('giggle'); botStart('cheer'); return false; }
@@ -2506,8 +2612,54 @@ async function main() {
     battle: { start() {}, update() { return !battle.on; } },
   };
   const game = { on: false };
+  let toss = null;   // a thrown battery: from a to b over T seconds
+  // Out of power before it reached the station: it sinks to the grass, eyes off, until someone helps.
+  BOT.dead = { start(a) { bot.dead = true; bot.deadAt = clock; addFx(6, bot.x, bot.y + 0.9 * BS, bot.z, 2, 0.1, 0.16, 0.5, 1.2); },
+    update(a) { botGo(bot.x, bot.z, 0); bot.look = null; bot.hoverT = -0.05; bot.headPitchT = 0.55; bot.headScan = 0.25;
+      bot.eye.syT = 0.03; bot.eye.sxT = 0.6; for (const m of bot.arms) { m.pT = -0.15; m.rT = 0.35; }
+      if (Math.random() < 0.004) addFx(6, bot.x, bot.y + 0.9 * BS, bot.z, 1, 0.05, 0.12, 0.4, 1);
+      if (a.t > 45) { bot.battery = 0.12; bot.dead = false; addFx(1, bot.x, bot.y + 1.0 * BS, bot.z, 4, 0.2, 0.08, 0.4, 0.8); return true; }   // its reserve cell, if nobody comes
+      return !bot.dead; } };
+  // Back on! A bonk on the head and it blinks awake, bounces, spins and says thank you.
+  BOT.thanks = { start(a) { bot.dead = false; bot.battery = 0.29; a.notes = 0; },
+    update(a) { bot.look = [b.x, b.z]; bot.headScan = null;
+      bot.eye.syT = a.t < 0.5 ? (Math.floor(a.t * 12) % 2 ? 1.1 : 0.05) : 1.2; bot.eye.sxT = 1.1;
+      bot.hoverT = a.t < 0.6 ? 0.05 : 0.3 + 0.25 * Math.abs(Math.sin((a.t - 0.6) * 5)) * Math.max(0, 1 - (a.t - 0.6) / 1.6);
+      bot.spin = a.t > 0.7 && a.t < 1.5 ? (a.t - 0.7) / 0.8 * Math.PI * 2 : 0;
+      if (a.t > 1.5) { happyEyes(); for (const m of bot.arms) m.pT = 2.4; }
+      if (a.t > 0.6 + a.notes * 0.3 && a.notes < 5) { a.notes++; beep(Math.random()); }
+      if (a.t > 1.6 && a.t < 1.65) addFx(0, (b.x + bot.x) / 2, bot.y + 1.2 * BS, (b.z + bot.z) / 2, 4, 0.3, 0.15, 0.9, 1.5);
+      return a.t > 2.8; } };
+  LIB.tossBattery = { start(a) { a.phase = 0; b.expr = 3; b.mouthT = 1; b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); addFx(3, b.x, b.y + 1.3 * SZ, b.z, 1, 0, 0.44, 0.35, 1.0); },
+    update(a) {
+      if (!bot.dead && a.phase < 3) return true;
+      if (a.phase === 0) { b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); if (a.t > 0.9) a.phase = 1; return false; }
+      if (a.phase === 1) {   // over to a throwing spot, a couple of metres off
+        const dx = b.x - bot.x, dz = b.z - bot.z, d = Math.hypot(dx, dz) || 1;
+        if (d < 2.6 && d > 1.6 || toward(a, bot.x + dx / d * 2.1, bot.z + dz / d * 2.1, 0.35) || a.t > 10) { a.phase = 2; a.t1 = a.t; }
+        return false; }
+      b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z);
+      if (a.phase === 2) {   // wind up...
+        const k = a.t - a.t1; b.expr = 5; b.syT = 0.82; b.leanX = -0.22;
+        if (k > 0.55) { b.syT = 1.1; b.leanX = 0.25; b.expr = 1; b.svy += 3;
+          toss = { a: [b.x, b.y + 0.75 * SZ, b.z], b: [bot.x, bot.y + 1.05 * BS, bot.z], t0: clock, T: 0.75 }; a.phase = 3; a.t1 = a.t; }
+        return false; }
+      const k = a.t - a.t1;
+      if (a.phase === 3 && k > 0.75) {   // ...bonk!
+        toss = null; a.phase = 4; a.t1 = a.t;
+        const h = [bot.x, bot.y + 1.05 * BS, bot.z];
+        addFx2({ kind: 7, x: h[0], y: h[1], z: h[2], size: 0.8, dur: 0.35, v: 1 });
+        for (let i = 0; i < 4; i++) addFx2({ kind: 8, x: h[0] + rnd(-0.25, 0.25), y: h[1] + rnd(-0.2, 0.2), z: h[2], size: 0.22, dur: 0.18, v: Math.random() });
+        addFx(1, h[0], h[1], h[2], 8, 0.3, 0.1, 0.5, 0.8);
+        bot.recoil = 0.6; botStart('thanks');
+      }
+      if (a.phase === 4) { b.leanX = 0; b.syT = 1; b.expr = 1; b.mouthT = 1;
+        if (k > 0.6 && k < 0.65 && !b.air) hop(b.x, b.z);
+        return k > 2.2; }
+      return false; } };
   function botThink() {
     if (battle.on) return botStart('battle');
+    if (bot.battery < 0.3) return botStart('recharge');
     const per = period(), sleeping = asleep(), dn = b.act ? b.act.name : '';
     if (sleeping && (per === 'morning' || per === 'day') && bot.wokeDay !== today() && b.act.t - (b.act.t0 || 0) > 20) return botStart('wake');
     if (pet.poops.some((p) => p.clean < 0 && clock - p.t0 > 6)) return botStart('clean');
@@ -2516,7 +2668,6 @@ async function main() {
     if ((b.form.devil > 0.3 || b.form.sick > 0.4 || pet.happy < 0.4) && clock - bot.lastPet > 20 && canInteract()) return botStart('pet');
     if (dn === 'dance') return botStart('dance');
     if (b.form.wings > 0.3) return botStart('cheer');
-    if (bot.battery < 0.3) return botStart('recharge');
     const r = Math.random();
     if (r < 0.06 && per !== 'night' && per !== 'dawn' && clock - bot.lastBattle > 240 && canPlay()) return startBattle();
     if (r < 0.13 && (per === 'morning' || per === 'day') && clock - bot.lastGame > 120 && canPlay()) return botStart('tag');
@@ -2531,19 +2682,40 @@ async function main() {
     if (!bot.wasOn) { bot.wasOn = true; [bot.x, bot.z] = spotNearDroplet(2.2); bot.vx = bot.vz = 0; botStart('hover'); }
     const a = bot.act; a.t += dt;
     // Something more pressing can cut short an idle errand.
-    if (clock > bot.thinkAt && ['hover', 'patrol', 'beep'].includes(a.name)) {
+    if (clock > bot.thinkAt && ['hover', 'patrol', 'beep'].includes(a.name) && bot.battery >= 0.3) {
       bot.thinkAt = clock + 0.5;
       if (asleep() || night > 0.55 || pet.poops.some((p) => p.clean < 0 && clock - p.t0 > 6) || (pet.hunger > 0.55 && !pet.foods.some((f) => f.eaten < 0))
         || (b.act && b.act.name === 'dance') || b.form.wings > 0.3 || battle.on) return botThink();
     }
     if (BOT[a.name].update(a, dt)) botThink();
-    if (a.name !== 'recharge') bot.battery = Math.max(0, bot.battery - dt / 900);
+    if (!bot.dead && a.name !== 'thanks' && (a.name !== 'recharge' || a.phase === 0)) bot.battery = Math.max(0, bot.battery - dt / 150);   // about two and a half minutes of work
+    // Running flat: whatever it is doing (short of a battle), it goes to charge.
+    if (bot.battery <= 0 && !bot.dead && !['battle', 'dead', 'thanks'].includes(a.name) && !(a.name === 'recharge' && a.phase === 1)) { botStart('dead'); return; }
+    if (bot.battery < 0.06 && !['recharge', 'battle', 'dead', 'thanks'].includes(a.name)) botStart('recharge');
+    if (bot.battery < 0.25 && !bot.dead && a.name !== 'thanks') { bot.eye.syT = Math.min(bot.eye.syT, 0.55); bot.hoverT = Math.min(bot.hoverT, 0.12); bot.goSpeed = Math.min(bot.goSpeed, 1.1); }   // tired
   }
   function botPhysics(dt) {
     if (!bot.on) return;
-    const tx = bot.tx ?? bot.x, tz = bot.tz ?? bot.z, dx = tx - bot.x, dz = tz - bot.z, d = Math.hypot(dx, dz);
-    const want = d > 0.04 ? Math.min(bot.goSpeed, d * 2.2) : 0;
-    bot.vx += ((d > 0.04 ? dx / d * want : 0) - bot.vx) * ease1(4, dt); bot.vz += ((d > 0.04 ? dz / d * want : 0) - bot.vz) * ease1(4, dt);
+    // Make way: if the droplet is about to land near it, it floats aside for a moment.
+    const land = b.pending ? [b.x + b.pending.dx, b.z + b.pending.dz] : b.air ? b.landAt : null;
+    if (land && !bot.close && !bot.dead && Math.hypot(land[0] - bot.x, land[1] - bot.z) < TOUCH + 0.45) {
+      const ax = bot.x - land[0], az = bot.z - land[1], ad = Math.hypot(ax, az) || 1;
+      bot.dodge = [bot.x + ax / ad * 0.9, bot.z + az / ad * 0.9]; bot.dodgeT = clock + 0.9;
+    }
+    let tx = bot.tx ?? bot.x, tz = bot.tz ?? bot.z;
+    if (bot.dodge && clock < bot.dodgeT) [tx, tz] = bot.dodge;
+    const dx = tx - bot.x, dz = tz - bot.z, d = Math.hypot(dx, dz);
+    const want = d > 0.04 ? Math.min(bot.goSpeed * (bot.dodge && clock < bot.dodgeT ? 1.4 : 1), d * 2.2) : 0;
+    let wx = d > 0.04 ? dx / d * want : 0, wz = d > 0.04 ? dz / d * want : 0;
+    // Steer around the droplet rather than into it: a sideways bend when its path runs near.
+    { const rx = bot.x - b.x, rz = bot.z - b.z, rd = Math.hypot(rx, rz) || 1, R = TOUCH + 0.7;
+      const toward = -(wx * rx + wz * rz) / rd;   // speed toward the droplet
+      if (rd < R && toward > 0 && (!bot.close || d > 0.5)) {
+        const w = clamp(1 - (rd - TOUCH) / 0.7, 0, 1), sd = (wx * rz - wz * rx) > 0 ? 1 : -1;
+        const tnx = rz / rd * sd, tnz = -rx / rd * sd;
+        wx += (rx / rd * toward + tnx * want * 0.9) * w; wz += (rz / rd * toward + tnz * want * 0.9) * w;
+      } }
+    bot.vx += (wx - bot.vx) * ease1(4, dt); bot.vz += (wz - bot.vz) * ease1(4, dt);
     bot.x += bot.vx * dt; bot.z += bot.vz * dt;
     const m = P - 0.45; bot.x = clamp(bot.x, -m, m); bot.z = clamp(bot.z, -m, m);
     [bot.x, bot.z] = pushOutOfTree(bot.x, bot.z, 0.42);
@@ -2551,7 +2723,7 @@ async function main() {
       const nd = Math.hypot(bot.x - NEST.x, bot.z - NEST.z), nr = NEST.r + 0.3;
       if (nd < nr) { bot.x = NEST.x + (bot.x - NEST.x) / (nd || 1) * nr; bot.z = NEST.z + (bot.z - NEST.z) / (nd || 1) * nr; }
       const ex = bot.x - b.x, ez = bot.z - b.z, ed = Math.hypot(ex, ez) || 1;
-      if (ed < bot.near && !b.air) { bot.x = b.x + ex / ed * bot.near; bot.z = b.z + ez / ed * bot.near; }
+      if (ed < Math.max(bot.near, TOUCH) && !b.air) { bot.x = b.x + ex / ed * Math.max(bot.near, TOUCH); bot.z = b.z + ez / ed * Math.max(bot.near, TOUCH); }
     }
     const sp = Math.hypot(bot.vx, bot.vz);
     if (sp > 0.35) bot.yawT = Math.atan2(bot.vx, bot.vz); else if (bot.look) bot.yawT = Math.atan2(bot.look[0] - bot.x, bot.look[1] - bot.z);
@@ -2568,6 +2740,10 @@ async function main() {
     else { const hx = b.x - bot.x, hz = b.z - bot.z; hyT = clamp(wrapA(Math.atan2(hx, hz) - bot.yaw - bot.spin), -1.1, 1.1); if (bot.headPitchT === 0) hpT = -0.25; }
     bot.headYaw += (hyT - bot.headYaw) * ease1(5, dt); bot.headPitch += (hpT - bot.headPitch) * ease1(5, dt);
     for (const a of bot.arms) { a.p += (a.pT - a.p) * ease1(9, dt); a.r += (a.rT - a.r) * ease1(9, dt); }
+    if ((bot.armorT > 0.5) !== (bot.armor > 0.5) && Math.abs(bot.armorT - bot.armor) > 0.9) {   // the moment it changes: a clank and a flash
+      addFx2({ kind: 7, x: bot.x, y: bot.y + 0.6 * BS, z: bot.z, size: 1.0, dur: 0.4, v: 1 }); addFx(1, bot.x, bot.y + 0.7 * BS, bot.z, 8, 0.35, 0.09, 0.5, 0.7); beep(0.2);
+    }
+    bot.armor += (bot.armorT - bot.armor) * ease1(5, dt);
     const E = bot.eye; E.sx += (E.sxT - E.sx) * ease1(10, dt); E.sy += (E.syT - E.sy) * ease1(10, dt);
     if (clock > bot.blinkAt) { bot.blinkT0 = clock; bot.blinkAt = clock + rnd(2.5, 6); }
     bot.blink = bot.blinkT0 && clock - bot.blinkT0 < 0.14 ? 0.1 : 1;
@@ -2579,11 +2755,22 @@ async function main() {
     if (bot.on && !flickering('b')) {
       const base = M4.mul(M4.T(bot.x, bot.y, bot.z), M4.mul(M4.RY(bot.yaw + bot.spin), M4.mul(M4.RX(bot.pitch), M4.mul(M4.RZ(bot.roll), M4.S(BS, BS, BS)))));
       const head = M4.mul(base, M4.mul(M4.T(0, 0.56, 0), M4.mul(M4.RY(bot.headYaw), M4.RX(bot.headPitch))));
+      const ar = bot.armor, hatK = Math.max(0.001, 1 - ar), pivot = (k) => M4.mul(head, M4.mul(M4.T(0, 0.33, 0), M4.mul(M4.S(k, k, k), M4.T(0, -0.33, 0))));
       out.push(['body', base], ['head', head]);
-      for (const sx of [1, -1]) out.push(['eye', M4.mul(head, M4.mul(M4.T(0.085 * sx, 0.21, 0.25), M4.S(bot.eye.sx, bot.eye.sy * bot.blink, 1)))]);
+      if (ar < 0.999) out.push(['hat', pivot(hatK)]);
+      if (ar > 0.001) out.push(['helmet', pivot(ar)], ['visorBar', M4.mul(head, M4.S(ar, 1, 1))]);
+      if (ar < 0.6) for (const sx of [1, -1]) out.push(['eye', M4.mul(head, M4.mul(M4.T(0.085 * sx, 0.21, 0.25), M4.S(bot.eye.sx, bot.eye.sy * bot.blink * (1 - ar / 0.6), 1)))]);
+      if (ar > 0.001) for (const sx of [1, -1]) out.push(['pad', M4.mul(base, M4.mul(M4.T(0.26 * sx, 0.5, 0), M4.mul(M4.RZ(-0.5 * sx), M4.S(ar, ar, ar))))]);
       out.push(['arm', M4.mul(base, M4.mul(M4.T(0.275, 0.44, 0), M4.mul(M4.RZ(bot.arms[0].r), M4.RX(-bot.arms[0].p))))]);
-      out.push(['arm', M4.mul(base, M4.mul(M4.T(-0.275, 0.44, 0), M4.mul(M4.RZ(-bot.arms[1].r), M4.RX(-bot.arms[1].p))))]);
+      const armL = M4.mul(base, M4.mul(M4.T(-0.275, 0.44, 0), M4.mul(M4.RZ(-bot.arms[1].r), M4.RX(-bot.arms[1].p))));
+      out.push(['arm', armL]);
+      if (bot.armor > 0.001) out.push(['shield', M4.mul(armL, M4.mul(M4.T(0, -0.25, 0.03), M4.S(bot.armor, bot.armor, bot.armor)))]);
       if (bot.carry) out.push(['mint', M4.mul(base, M4.mul(M4.T(0, 0.3, 0.36), M4.mul(M4.RX(1.3), M4.S(0.15, 0.15, 0.15))))]);
+    }
+    if (toss) {   // a battery on its way to Sprig, tumbling
+      const u = clamp((clock - toss.t0) / toss.T, 0, 1), x = toss.a[0] + (toss.b[0] - toss.a[0]) * u, z = toss.a[2] + (toss.b[2] - toss.a[2]) * u;
+      const y = toss.a[1] + (toss.b[1] - toss.a[1]) * u + Math.sin(u * Math.PI) * 1.3;
+      out.push(['battery', M4.mul(M4.T(x, y, z), M4.mul(M4.RZ(clock * 11), M4.mul(M4.RX(clock * 7), M4.S(1.6, 1.6, 1.6))))]);
     }
     if (battle.proj) { const p = battle.proj; out.push(['mint', M4.mul(M4.T(p.x, p.y, p.z), M4.mul(M4.RY(clock * 12), M4.mul(M4.RX(1.3), M4.S(0.22, 0.22, 0.22))))]); }
     const W = b.form.wings;
@@ -2645,7 +2832,7 @@ async function main() {
   const D_MOVES = [
     { name: 'Splash Tackle', acc: 0.95, dmg: [5, 8], dur: 1.8, hitAt: 0.62,
       sfx: [[0.3, 5, 0.6, 1, [1, 1, 1]]], 
-      run(t, s) { const [ux, uz] = dirDB(); if (!s.go && !b.air) { s.go = true; b.expr = 3; hop(bot.x - ux * 0.85, bot.z - uz * 0.85, true); }
+      run(t, s) { const [ux, uz] = dirDB(); if (!s.go && !b.air) { s.go = true; b.expr = 3; hop(bot.x - ux * (TOUCH + 0.05), bot.z - uz * (TOUCH + 0.05), true); }
         if (t > 0.95 && !s.back && !b.air) { s.back = true; b.expr = 1; hop(...battle.dPos, true); } } },
     { name: 'Bubble Barrage', acc: 0.9, dmg: [4, 7], dur: 1.6, hitAt: 0.9,
       sfx: [[0.85, 1, 0.4, 0.4, [0.6, 0.85, 1]]], 
@@ -2692,7 +2879,7 @@ async function main() {
     { name: 'Spin Sweep', acc: 0.85, dmg: [6, 9], dur: 1.7, hitAt: 0.62,
       sfx: [[0.05, 5, 0.9, 1, [0.85, 1, 0.9]]], 
       run(t, s, dt) { bot.spin += dt * 16; bot.close = true; const [ux, uz] = dirDB();
-        if (t < 0.62) botGo(b.x + ux * 0.75, b.z + uz * 0.75, 6); else botGo(...battle.bPos, 4);
+        if (t < 0.62) botGo(b.x + ux * (TOUCH + 0.02), b.z + uz * (TOUCH + 0.02), 6); else botGo(...battle.bPos, 4);
         if (t > 1.4) { bot.spin = 0; bot.close = false; } } },
     { name: 'Candy Cannon', acc: 0.8, dmg: [7, 10], dur: 1.6, hitAt: 0.85,
       big: true, sfx: [[0.3, 5, 0.55, 0.8, [1, 0.85, 0.85]], [0.86, 1, 0.45, 0.6, [1, 0.3, 0.35]]], 
@@ -2804,7 +2991,7 @@ async function main() {
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, poop: () => startAct('poop') };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop') };   // for trying animations
 
   // ---------------- frame
   const su = new Float32Array(140);
@@ -2839,6 +3026,7 @@ async function main() {
     brain(dt);
     physics(dt);
     botPhysics(dt);
+    collide();
 
     // Droplet transform: base at (x, y, z); yaw, lean, squash-stretch, size.
     // Freeze slowly toward the hour's level; frozen, it wobbles less.
@@ -2870,7 +3058,7 @@ async function main() {
       su.set([...T.zen, T.cloud], 100); su.set([...T.hor, T.fog], 104); su.set([...T.sunCol, T.light], 108);
       su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
       su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, 0], 132); }
-    su.set([bot.x, bot.y, bot.z, bot.on ? 1 : 0], 136);
+    su.set([bot.x, bot.y, bot.z, !bot.on ? 0 : bot.armor > 0.5 && !bot.dead ? 10 + wrapA(bot.yaw + bot.spin + bot.headYaw) : 2], 136);
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -2900,13 +3088,13 @@ async function main() {
         foodInst.set([f.x, f.y, f.z, 0.24 * k, f.spin, 1, 0, 0], m++ * 8); }
       if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
       // The helper, a carried or fired peppermint, and the droplet's horns: one matrix each.
-      const parts = partsThisFrame(model).slice(0, 16);
+      const parts = partsThisFrame(model).slice(0, 24);
       if (parts.length) {
         parts.forEach(([, M], k) => partInst.set(M, k * 16));
         device.queue.writeBuffer(partIB, 0, partInst, 0, parts.length * 16);
         sp.setPipeline(partPipe); sp.setVertexBuffer(1, partIB);
         parts.forEach(([kind], k) => {
-          const [vb, n] = kind === 'wing' ? [wingV, wingN] : kind === 'horn' ? [hornV, hornN] : kind === 'mint' ? [foodV, foodM.length / 11] : [botV[kind], botM[kind].length / 11];
+          const [vb, n] = kind === 'battery' ? [battV, battN] : kind === 'wing' ? [wingV, wingN] : kind === 'horn' ? [hornV, hornN] : kind === 'mint' ? [foodV, foodM.length / 11] : [botV[kind], botM[kind].length / 11];
           sp.setVertexBuffer(0, vb); sp.draw(n, 1, 0, k);
         });
       }
