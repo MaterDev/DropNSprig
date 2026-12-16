@@ -250,14 +250,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             guard let self = self else { return }
             let p = NSEvent.mouseLocation
-            guard self.dropletAt < self.walls.count, self.isDesktop(at: p) else { return }
+            guard self.dropletAt < self.walls.count else { return }
+            let blocker = self.blockingWindow(at: p)
             let f = self.walls[self.dropletAt].screen.frame
-            guard f.contains(p) else { return }
+            log("click at \(Int(p.x)),\(Int(p.y)) on droplet screen: \(f.contains(p)) blocked by: \(blocker ?? "nothing")")
+            guard blocker == nil, f.contains(p) else { return }
             self.toDroplet("window.petGoto && window.petGoto(\(p.x - f.minX), \(f.maxY - p.y))")
         }
     }
-    func isDesktop(at p: NSPoint) -> Bool {
-        guard let primary = NSScreen.screens.first else { return false }
+    /// The window (owner and layer) covering a point, or nil if the point shows the bare desktop.
+    func blockingWindow(at p: NSPoint) -> String? {
+        guard let primary = NSScreen.screens.first else { return "no screen" }
         let cg = CGPoint(x: p.x, y: primary.frame.maxY - p.y)   // window bounds use a top-left origin
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for w in list {
@@ -265,9 +268,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.01,
                   let bd = w[kCGWindowBounds as String] as? [String: Any],
                   let r = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
-            if r.contains(cg) { return false }
+            // The Dock keeps an invisible full-screen window over each display (for showing the desktop
+            // and Mission Control). It is not something the user sees, so clicks pass it.
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            if owner == "Dock", NSScreen.screens.contains(where: { r.width >= $0.frame.width - 1 && r.height >= $0.frame.height - 1 }) { continue }
+            if r.contains(cg) { return "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(layer) \(Int(r.width))x\(Int(r.height))" }
         }
-        return true
+        return nil
     }
 
     // ---- Power: hidden screens stop; Low Power Mode or heat halves the work ----

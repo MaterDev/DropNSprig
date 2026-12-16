@@ -7,8 +7,21 @@ subsurface-lit crests, sun glitter, foam where the waves fold (the Jacobian) and
 and distance fog. A jelly droplet lives on the plaza. It moves by ballistic hops with a
 squash-and-stretch spring, and its animation library is: idle, wander, lookAround, dance, spin, nap
 (always at night), swim (dives in and bobs on the waves), surprised (at heavy pours) and curious
-(visits a resting pointer, and watches it while it moves). Rain runs down the glass in front, and
-night inverts the frame. In a browser preview, `droplet.do('dance')` plays any animation, and
+(visits a resting pointer, and watches it while it moves). Rain runs down the glass in front.
+
+**Time of day.** The look follows the Mac's clock, blending between four looks:
+- **Morning** (about 6:30 to 9) is dreamlike: a pastel sky, a low gold sun, soft haze and glow,
+  sparkling motes, and frost that creeps in from the screen's edges and melts on a minute-long cycle.
+- **Day** (10:30 to 4:30) is the normal look.
+- **Evening** (6 to 7) is a golden dusk.
+- **Night** (8:30 to 5) is eerie: a sickly moon over a dark, foggy sea, storm cloud, lightning
+  with a forked bolt, glowing eyes that open and blink out in the dark, and film grain. The droplet
+  is nervous: it shivers and looks around, jumps at lightning, and glows faintly in a pool of
+  light on the plaza.
+
+The looks and hours are `LOOKS` and `SCHEDULE` in `web/ocean.js`. `?tod=night` (or morning, day,
+evening) fixes a look in a preview. `?capture` stops the render loop so that `captureFrame(dt)`
+renders frame by frame for video. The clips in `media/` were made that way and are not committed. In a browser preview, `droplet.do('dance')` plays any animation, and
 `droplet.list` lists them. `petFeed()`, `petPet()`, `petClean()` and `droplet.poop()` try the pet, and a click previews click-to-go. Swap the 3D model in `web/models/` and `web/config.js`. Set
 `scene: 'pool'` there for the flat pool scene below.
 

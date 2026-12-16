@@ -1,6 +1,7 @@
 // Ocean scene: a 3D wallpaper. A checker plaza floats in a Gerstner-wave ocean under a sunny sky;
 // a jelly droplet lives on it, hopping, dancing, napping and swimming. Rain runs down the glass in
-// front, and night mode inverts the frame. Rendered live with WebGPU at the screen's own rate.
+// front. The look follows the time of day: a dreamy morning, a normal day, a golden dusk and an eerie
+// night. Rendered live with WebGPU at the screen's own rate.
 (() => {
 const q = new URLSearchParams(location.search);
 const SCENE = q.get('scene') || (window.WALLPAPER && window.WALLPAPER.scene) || 'ocean';
@@ -88,6 +89,12 @@ struct Scene {
   rip0     : vec4f,   // splash ripple: x, z, age, amplitude
   rip1     : vec4f,
   faceC    : vec4f,   // gaze u, gaze v, mouth open, unused
+  zen      : vec4f,   // time of day: sky zenith rgb, cloud cover
+  hor      : vec4f,   // horizon and fog rgb, fog density
+  sunC     : vec4f,   // sun (or moon) rgb, light level on objects
+  deepC    : vec4f,   // water body rgb, scariness
+  scatC    : vec4f,   // water crest glow rgb, lightning flash
+  bolt     : vec4f,   // lightning bolt azimuth, seed, strength; dreaminess
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -106,26 +113,38 @@ fn fbmN(p0 : vec2f, oct : i32) -> f32 {
   return s;
 }
 
-const HORIZON = vec3f(0.86, 0.92, 0.97);
 fn sky(d0 : vec3f) -> vec3f { return skyQ(d0, true); }
 fn skyQ(d0 : vec3f, clouds : bool) -> vec3f {
   let d = normalize(d0);
   let y = max(d.y, 0.0);
-  var c = mix(HORIZON, vec3f(0.36, 0.61, 0.9), pow(y, 0.5));
+  var c = mix(S.hor.xyz, S.zen.xyz, pow(y, 0.5));
   let sd = max(dot(d, S.sun.xyz), 0.0);
-  c += vec3f(1.0, 0.94, 0.82) * (pow(sd, 8.0) * 0.16 + pow(sd, 90.0) * 0.35);
-  c += vec3f(1.6, 1.5, 1.3) * smoothstep(0.99955, 0.9998, sd);
+  c += S.sunC.xyz * (pow(sd, 8.0) * 0.16 + pow(sd, 90.0) * 0.35);
+  c += S.sunC.xyz * 1.5 * smoothstep(0.99955, 0.9998, sd);
   if (clouds && d.y > 0.004) {
+    let cover = S.zen.w;
     let p = d.xz / (d.y + 0.08) * 0.55 + vec2f(S.cam.w * 0.006, S.cam.w * 0.002);
-    let cl = smoothstep(0.5, 0.82, fbm(p * 1.1));
+    let cl = smoothstep(0.75 - 0.5 * cover, 1.07 - 0.5 * cover, fbm(p * 1.1));
     let lit = 0.9 + 0.1 * sd;
-    c = mix(c, vec3f(lit, lit, min(1.0, lit + 0.02)), cl * 0.8 * smoothstep(0.0, 0.12, d.y));
+    // Clouds take the light of the hour: white by day, tinted at dawn and dusk, dark at night.
+    var cc = mix(S.hor.xyz * 0.85, mix(vec3f(lit), S.sunC.xyz * lit, 0.35), clamp(S.sunC.w * 1.1, 0.0, 1.0));
+    cc += vec3f(0.75, 0.8, 1.0) * S.scatC.w * 1.4 * fbm(p * 2.3 + 4.0);   // lightning lights the clouds from inside
+    c = mix(c, cc, cl * mix(0.8, 0.95, S.deepC.w) * smoothstep(0.0, 0.12, d.y));
+  }
+  if (S.bolt.z > 0.0 && d.y > 0.0 && d.y < 0.4) {   // a forked lightning bolt
+    let az = atan2(d.x, -d.z);
+    let el = d.y;
+    let x = S.bolt.x + 0.05 * (vnoise(vec2f(el * 30.0, S.bolt.y)) - 0.5) + 0.02 * (vnoise(vec2f(el * 110.0, S.bolt.y + 7.0)) - 0.5);
+    let fork = S.bolt.x + 0.03 + (0.28 - el) * 0.25 + 0.015 * (vnoise(vec2f(el * 90.0, S.bolt.y + 3.0)) - 0.5);
+    var bl = exp(-abs(az - x) / 0.0016) + 0.6 * exp(-abs(az - x) / 0.01);
+    if (el < 0.24) { bl += 0.6 * exp(-abs(az - fork) / 0.0014); }
+    c += vec3f(0.85, 0.9, 1.0) * bl * S.bolt.z * smoothstep(0.38, 0.3, el);
   }
   return c;
 }
 fn fogged(col : vec3f, wp : vec3f) -> vec3f {
   let dist = length(wp - S.cam.xyz);
-  return mix(col, HORIZON, 1.0 - exp(-dist * 0.0042));
+  return mix(col * S.sunC.w, S.hor.xyz, 1.0 - exp(-dist * S.hor.w));   // objects take the light of the hour, then fog
 }
 `;
 
@@ -209,15 +228,15 @@ fn ripple(r : vec4f, xz : vec2f) -> vec3f {   // height, d/dx, d/dz of a splash 
   var R = reflect(-V, n); R.y = abs(R.y);
   let refl = skyQ(R, false);
   // Water body: deep blue-green, lit through thin crests (subsurface scattering) toward the sun.
-  let deep = vec3f(0.1, 0.36, 0.52);
-  let scatterCol = vec3f(0.25, 0.72, 0.78);
+  let deep = S.deepC.xyz;
+  let scatterCol = S.scatC.xyz;
   let crest = clamp(i.h * 0.9 + 0.35, 0.0, 1.0);
   let back = pow(clamp(dot(V, -vec3f(L.x, -0.2, L.z)), 0.0, 1.0), 3.0);
   var water = deep * (0.55 + 0.45 * max(dot(n, L), 0.0)) + scatterCol * crest * (0.18 + 0.7 * back);
   var col = mix(water, refl, F);
   // Sun glitter.
   let Hh = normalize(L + V);
-  col += vec3f(1.0, 0.95, 0.85) * (pow(max(dot(n, Hh), 0.0), 900.0) * 2.5 + pow(max(dot(n, Hh), 0.0), 60.0) * 0.06);
+  col += S.sunC.xyz * (pow(max(dot(n, Hh), 0.0), 900.0) * 2.5 + pow(max(dot(n, Hh), 0.0), 60.0) * 0.06);
   // Foam where the waves fold (the Gerstner Jacobian shrinks) and along the plaza's edges.
   let e = max(abs(i.wp.x), abs(i.wp.z)) - S.sun.w;
   let fold = clamp((0.78 - i.jac) * 3.0, 0.0, 1.0);
@@ -265,7 +284,11 @@ fn checker(p : vec2f, dx : vec2f, dy : vec2f) -> f32 {
   // Sides: pale stone, darker and wet near the waterline.
   let side = mix(vec3f(0.72, 0.76, 0.8), vec3f(0.5, 0.58, 0.64), smoothstep(0.2, -0.4, i.wp.y));
   var col = select(side * (0.75 + 0.25 * max(dot(n, L), 0.0) + 0.15), base * lit * (1.0 - shadow), top);
-  return vec4f(fogged(col, i.wp), 1.0);
+  // At night the stage keeps a little light: a warm pool around the droplet and a cool rim on the edges.
+  let pool = exp(-dot(i.wp.xz - S.blob.xz, i.wp.xz - S.blob.xz) / 7.0);
+  let rim = exp(-max(e, 0.0) * 4.0) * 0.6 + exp(-max(e, 0.0) * 0.6) * 0.08;
+  let nightLight = (vec3f(1.0, 0.86, 0.62) * pool * 0.34 + vec3f(0.45, 0.8, 0.9) * rim * 0.22) * S.deepC.w;
+  return vec4f(fogged(col, i.wp) + nightLight * base, 1.0);
 }
 `;
 
@@ -374,7 +397,7 @@ fn face(lp : vec3f) -> vec4f {
   col += vec3f(1.0) * pow(max(dot(reflect(-V, n), hl), 0.0), 40.0) * 0.45;
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
-  return vec4f(fogged(col, i.wp), 1.0);
+  return vec4f(fogged(col, i.wp) + S.colorA.xyz * 0.24 * S.deepC.w, 1.0);   // a faint glow of its own in the dark
 }
 `;
 
@@ -406,7 +429,8 @@ fn h1(n : f32) -> f32 { return fract(sin(n) * 43758.5453); }
 @fragment fn fs(i : VO) -> @location(0) vec4f {
   let a = (1.0 - smoothstep(0.35, 1.0, length(i.q))) * i.fade * 0.9;
   if (a < 0.01) { discard; }
-  return vec4f(vec3f(0.97, 0.98, 1.0) * a, a);   // premultiplied
+  let lum = clamp(S.sunC.w * 1.3 + 0.15, 0.0, 1.0);
+  return vec4f(vec3f(0.97, 0.98, 1.0) * a * lum, a * lum);   // premultiplied
 }
 `;
 
@@ -436,7 +460,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   col = mix(col, skyQ(reflect(-V, n), false), F * 0.35 * gloss);
   // Extra haze so the far layers read as soft silhouettes.
   let dist = length(i.wp - S.cam.xyz);
-  col = mix(col, HORIZON, (1.0 - exp(-dist * 0.006)) * 0.55);
+  col = mix(col, S.hor.xyz / max(S.sunC.w, 0.05), (1.0 - exp(-dist * 0.006)) * 0.55);
   return vec4f(fogged(col, i.wp), 1.0);
 }
 `;
@@ -474,6 +498,12 @@ struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1)
     let rim = clamp(0.5 - (f + 0.12) / e * 0.5, 0.0, 1.0);
     col = mix(vec3f(1.0), vec3f(1.0, 0.32, 0.5), rim);
     col += vec3f(0.4) * smoothstep(0.5, 0.0, length(p - vec2f(-0.45, 0.45)));
+  } else if (i.ka.x > 1.5) {   // eyes in the dark: a glowing slit with a soft halo
+    let e = length(i.q * vec2f(1.0, 2.4));
+    let core = smoothstep(0.42, 0.18, e);
+    let halo = exp(-dot(i.q, i.q) * 3.0) * 0.45;
+    a = max(core, halo);
+    col = mix(vec3f(1.0, 0.18, 0.08), vec3f(1.0, 0.85, 0.45), core) * (1.0 + core);
   } else {              // sparkle: a four-pointed star
     let q = abs(i.q);
     let s = exp(-q.x * 14.0) * exp(-q.y * 2.2) + exp(-q.y * 14.0) * exp(-q.x * 2.2);
@@ -555,12 +585,18 @@ fn fs(i : VOut) -> FOut {
 `;
 
 const WGSL_COMPOSITE = /* wgsl */`
-struct CU { viewport : vec2f, night : f32, glassAb : f32, lensAb : f32, _a : f32, _b : f32, _c : f32 };
+struct CU { viewport : vec2f, flash : f32, glassAb : f32, lensAb : f32, grain : f32, glow : f32, time : f32,
+  tint : vec4f,    // colour tint rgb, exposure
+  look : vec4f,    // saturation, contrast, vignette, frost on the glass (0 to 1)
+  lift : vec4f };  // added haze rgb, unused
 @group(0) @binding(0) var<uniform> U : CU;
 @group(0) @binding(1) var sceneTex : texture_2d<f32>;
 @group(0) @binding(2) var lensTex : texture_2d<f32>;
 @group(0) @binding(3) var tintTex : texture_2d<f32>;
 @group(0) @binding(4) var samp : sampler;
+fn fh(p : vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.103)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
+fn fn2(p : vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(fh(i), fh(i + vec2f(1, 0)), u.x), mix(fh(i + vec2f(0, 1)), fh(i + vec2f(1, 1)), u.x), u.y); }
 @vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
@@ -579,9 +615,51 @@ struct CU { viewport : vec2f, night : f32, glassAb : f32, lensAb : f32, _a : f32
   let tint = textureSampleLevel(tintTex, samp, uv0, 0.0);
   col *= mix(vec3f(1.0), tint.rgb, tint.a);
   col += vec3f(max(glass.w, 0.0)) - vec3f(max(-glass.w, 0.0)) * col;
-  col *= 1.0 - 0.18 * dot(c, c);   // gentle vignette
+  // The hour's grade. A soft glow (morning) spreads bright areas into their surroundings.
+  if (U.glow > 0.001) {
+    var acc = vec3f(0.0);
+    for (var k = 0; k < 10; k++) {
+      let ang = f32(k) * 2.39996; let rad = 0.006 + 0.0035 * f32(k);
+      let s = textureSampleLevel(sceneTex, samp, clamp(uv0 + vec2f(cos(ang), sin(ang) * U.viewport.x / U.viewport.y) * rad, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+      acc += max(s - vec3f(0.72), vec3f(0.0));
+    }
+    col += acc / 10.0 * U.glow * 2.2;
+  }
+  // Morning frost on the glass: icy patches that grow in from the edges, then melt away.
+  if (U.look.w > 0.001) {
+    let asp = U.viewport.x / U.viewport.y;
+    let pp = vec2f(uv0.x * asp, uv0.y);
+    let edge = min(min(uv0.x * asp, (1.0 - uv0.x) * asp), min(uv0.y, 1.0 - uv0.y));
+    let big = fn2(pp * 3.0) * 0.6 + fn2(pp * 7.0) * 0.3 + fn2(pp * 19.0) * 0.1;
+    // Patchy: how far it reaches varies slowly along the edges, and it gathers in the corners.
+    let cx = min(uv0.x, 1.0 - uv0.x) * asp; let cy = min(uv0.y, 1.0 - uv0.y);
+    let corner = 1.0 - smoothstep(0.0, 0.45, length(vec2f(cx, cy * 1.2)));
+    let reach = U.look.w * (0.05 + 0.2 * smoothstep(0.25, 0.8, fn2(pp * 1.7 + 3.0)) + 0.17 * corner);
+    let m = smoothstep(0.0, 0.06, reach + (big - 0.5) * 0.2 - edge) * smoothstep(0.0, 0.02, reach);
+    if (m > 0.0) {
+      // Feathery crystals: ridged noise in a few directions.
+      var cr = 0.0;
+      for (var k = 0; k < 3; k++) {
+        let a = f32(k) * 2.1 + 0.4; let dir = vec2f(cos(a), sin(a));
+        let r = 1.0 - abs(fn2(vec2f(dot(pp, dir) * 140.0, dot(pp, vec2f(-dir.y, dir.x)) * 14.0) + f32(k) * 13.0) * 2.0 - 1.0);
+        cr = max(cr, pow(r, 10.0) * fn2(pp * 25.0 + f32(k) * 5.0));
+      }
+      let off = (vec2f(fn2(pp * 40.0), fn2(pp * 40.0 + 9.0)) - 0.5) * 0.012;
+      let behind = textureSampleLevel(sceneTex, samp, clamp(uv0 + off, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+      let ice = mix(behind, vec3f(0.88, 0.93, 1.0), 0.32 + 0.2 * m) + vec3f(0.9, 0.96, 1.0) * cr * 0.25;
+      col = mix(col, ice, m * 0.8);
+    }
+  }
+  col *= U.tint.rgb * U.tint.w;
+  let l = dot(col, vec3f(0.299, 0.587, 0.114));
+  col = mix(vec3f(l), col, U.look.x);
+  col = (col - 0.5) * U.look.y + 0.5;
+  col += U.lift.rgb;
+  col *= 1.0 - U.look.z * dot(c, c) * 1.6;
+  col += U.flash * vec3f(0.5, 0.55, 0.68) * (0.35 + 0.65 * l);
+  let n = fract(sin(dot(pos.xy + vec2f(U.time * 61.0, U.time * 37.0), vec2f(12.9898, 78.233))) * 43758.5453);
+  col += (n - 0.5) * U.grain;
   col = clamp(col, vec3f(0.0), vec3f(1.0));
-  col = mix(col, vec3f(1.0) - col, U.night);
   return vec4f(col, 1.0);
 }
 `;
@@ -799,7 +877,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 400, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 496, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -867,11 +945,41 @@ async function main() {
   const plazaV = upload(plaza.v, GPUBufferUsage.VERTEX), plazaI = upload(plaza.i, GPUBufferUsage.INDEX);
   const poopM = poopMesh(), foodM = foodMesh();
   const poopV = upload(poopM, GPUBufferUsage.VERTEX), foodV = upload(foodM, GPUBufferUsage.VERTEX);
-  const MAXP = 8, MAXF = 4, MAXFX = 96;
+  const MAXP = 8, MAXF = 4, MAXFX = 160;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
   const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const poopIB = mkInst(poopInst), foodIB = mkInst(foodInst), fxIB = mkInst(fxInst);
   const propM = propsMesh();
+  // Eyes that watch from the dark at night (pairs near the water, the ice and the island), and
+  // slow sparkling motes that drift through a dreamy morning.
+  const EYES = [[-14, -24, 0.55], [9, -31, 0.6], [26, -44, 0.7], [-32, -58, 0.8], [-45, -138, 2.2], [98, -186, 3.2], [-18, -300, 2.6], [4, -290, 2.4], [40, -70, 0.7], [-60, -90, 0.8]]
+    .map(([x, z, y], k) => ({ x, z, y, k, gap: 0.5 + 0.034 * Math.hypot(x, z), open: 0, want: 0, next: rnd(0.3, 3) }));
+  const motes = [];
+  function ambientFx(n) {
+    const scary = tod.cur.scary, dream = tod.cur.dream;
+    for (const e of EYES) {
+      if (clock > e.next) { e.want = scary > 0.6 && Math.random() < 0.7 ? 1 : 0; e.next = clock + rnd(e.want ? 4 : 1.5, e.want ? 11 : 6); }
+      const blink = (clock + e.k * 1.7) % 4.3 < 0.13 ? 0.1 : 1;
+      e.open += ((e.want ? 1 : 0) * blink - e.open) * (1 - Math.exp(-1 / 60 * (e.want ? 2 : 6)));
+      const a = e.open * scary;
+      if (a < 0.02 || n + 2 > MAXFX) continue;
+      const d = Math.hypot(e.x - cam.pos[0], e.z - cam.pos[2]), sz = 0.011 * d;
+      for (const side of [-1, 1]) {
+        fxInst.set([e.x + cam.right[0] * side * e.gap * 0.5, e.y + waveHeight(e.x, e.z, clock) * 0.5, e.z + cam.right[2] * side * e.gap * 0.5, sz, 2, Math.min(1, a), 0, 0], n++ * 8);
+      }
+    }
+    if (dream > 0.05) {
+      while (motes.length < 46) motes.push({ x: rnd(-11, 11), y: rnd(0.4, 5), z: rnd(-11, 7), vx: rnd(-0.15, 0.15), vy: rnd(0.04, 0.2), t0: clock, dur: rnd(6, 11), s: rnd(0.05, 0.11), ph: rnd(0, 6) });
+    }
+    for (let i = motes.length - 1; i >= 0; i--) {
+      const m = motes[i], life = (clock - m.t0) / m.dur;
+      if (life > 1) { motes.splice(i, 1); continue; }
+      if (n >= MAXFX) continue;
+      const tw = 0.6 + 0.4 * Math.sin(clock * 3 + m.ph);
+      fxInst.set([m.x + m.vx * (clock - m.t0) + 0.3 * Math.sin(clock * 0.5 + m.ph), m.y + m.vy * (clock - m.t0), m.z, m.s * tw, 1, dream * Math.sin(Math.PI * life) * 0.9, 0, 0], n++ * 8);
+    }
+    return n;
+  }
   const propV = upload(propM, GPUBufferUsage.VERTEX);
   log(`props ${propM.length / 11 / 3 | 0} triangles`);
   const iceM = icebergMesh();
@@ -903,7 +1011,7 @@ async function main() {
   const compPipe = device.createRenderPipeline({ layout: 'auto',
     vertex: { module: compMod, entryPoint: 'vs' }, fragment: { module: compMod, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'triangle-list' } });
-  const compU = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const compU = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
   let lensCleared = false, dpr = 1, msaaTex, depthTex, sceneTex, lensTex, tintTex, compBg;
@@ -941,10 +1049,67 @@ async function main() {
   };
   addEventListener('pointermove', (e) => window.setPointer(e.clientX, e.clientY, true));
   document.addEventListener('pointerleave', () => { ptr.inside = false; });
-  const mq = matchMedia('(prefers-color-scheme: dark)');
-  let nightTarget = q.get('theme') === 'night' ? 1 : q.get('theme') === 'day' ? 0 : (mq.matches ? 1 : 0), night = nightTarget;
-  mq.addEventListener('change', (e) => { if (!q.has('theme')) nightTarget = e.matches ? 1 : 0; });
-  window.setNight = (on) => { nightTarget = on ? 1 : 0; };
+  // ---- Time of day. Each look is a palette and a grade; the scene blends between them by the
+  // local clock (or a fixed look from ?tod= or setTimeOfDay). `night` is how scary it is, 0 to 1.
+  const LOOKS = {
+    morning: { // dreamlike: pastel sky, a low gold sun, soft haze and glow
+      zen: [0.5, 0.55, 0.85], hor: [0.98, 0.8, 0.8], sunCol: [0.85, 0.68, 0.52], cloud: 0.55, fog: 0.0055, light: 0.95,
+      deep: [0.3, 0.36, 0.6], scatter: [0.75, 0.62, 0.82], sun: [0.75, 0.1, -1],
+      tint: [1.03, 0.97, 1.02], exposure: 0.98, sat: 0.85, contrast: 0.92, vignette: 0.08, lift: [0.025, 0.012, 0.03], glow: 0.35, grain: 0, scary: 0, dream: 1 },
+    day: {
+      zen: [0.36, 0.61, 0.9], hor: [0.86, 0.92, 0.97], sunCol: [1.0, 0.94, 0.82], cloud: 0.5, fog: 0.0042, light: 1.0,
+      deep: [0.1, 0.36, 0.52], scatter: [0.25, 0.72, 0.78], sun: [-0.22, 0.3, -1],
+      tint: [1, 1, 1], exposure: 1, sat: 1, contrast: 1, vignette: 0.18, lift: [0, 0, 0], glow: 0, grain: 0, scary: 0, dream: 0 },
+    evening: { // golden dusk
+      zen: [0.22, 0.26, 0.5], hor: [1.0, 0.6, 0.38], sunCol: [1.0, 0.6, 0.3], cloud: 0.55, fog: 0.005, light: 0.8,
+      deep: [0.1, 0.17, 0.3], scatter: [0.55, 0.42, 0.38], sun: [-0.8, 0.06, -1],
+      tint: [1.06, 0.97, 0.9], exposure: 0.98, sat: 1.05, contrast: 1.04, vignette: 0.35, lift: [0.01, 0, 0], glow: 0.25, grain: 0, scary: 0, dream: 0 },
+    night: {   // eerie: a sickly moon, heavy dark fog, storm cloud, lightning, eyes in the dark
+      zen: [0.02, 0.035, 0.06], hor: [0.075, 0.1, 0.11], sunCol: [0.62, 0.78, 0.66], cloud: 0.8, fog: 0.015, light: 0.38,
+      deep: [0.02, 0.06, 0.07], scatter: [0.05, 0.16, 0.14], sun: [0.42, 0.13, -1],
+      tint: [0.86, 1.02, 0.96], exposure: 1.0, sat: 0.5, contrast: 1.18, vignette: 1.0, lift: [0, 0.005, 0.005], glow: 0, grain: 0.07, scary: 1, dream: 0 },
+  };
+  // Hours where each look is fully in place; between them it blends.
+  const SCHEDULE = [[0, 'night'], [5, 'night'], [6.5, 'morning'], [9, 'morning'], [10.5, 'day'], [16.5, 'day'], [18, 'evening'], [19.2, 'evening'], [20.5, 'night'], [24, 'night']];
+  const mixLook = (A, B, t) => { const o = {}; for (const k in A) o[k] = Array.isArray(A[k]) ? A[k].map((v, i) => v + (B[k][i] - v) * t) : A[k] + (B[k] - A[k]) * t; return o; };
+  function lookAt(hour) {
+    for (let i = 0; i < SCHEDULE.length - 1; i++) {
+      const [h0, a] = SCHEDULE[i], [h1, bb] = SCHEDULE[i + 1];
+      if (hour >= h0 && hour <= h1) { const t = h1 > h0 ? (hour - h0) / (h1 - h0) : 0; return mixLook(LOOKS[a], LOOKS[bb], t * t * (3 - 2 * t)); }
+    }
+    return LOOKS.day;
+  }
+  let todFixed = LOOKS[q.get('tod')] ? q.get('tod') : (window.WALLPAPER && LOOKS[window.WALLPAPER.tod] ? window.WALLPAPER.tod : null);
+  const nowHour = () => { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; };
+  const tod = { cur: todFixed ? LOOKS[todFixed] : lookAt(nowHour()), sun: [0, 1, 0], flash: 0, bolt: 0, boltAz: 0, boltSeed: 0, nextStrike: 6, strikeT: -9 };
+  window.setTimeOfDay = (name) => { todFixed = LOOKS[name] ? name : null; };
+  let night = tod.cur.scary;
+  window.setNight = () => {};   // the old dark-mode switch: the clock decides now
+  function todTick(dt) {
+    const target = todFixed ? LOOKS[todFixed] : lookAt(nowHour());
+    tod.cur = mixLook(tod.cur, target, 1 - Math.exp(-dt * 1.5));
+    tod.sun = norm(tod.cur.sun);
+    night = tod.cur.scary;
+    // Lightning, at night: a bright first stroke, a flicker, and the bolt in the sky.
+    if (night > 0.6 && clock > tod.nextStrike) {
+      tod.nextStrike = clock + rnd(7, 18); tod.strikeT = clock;
+      tod.boltAz = rnd(-0.9, 0.6); tod.boltSeed = rnd(0, 100);
+      if (onStrike) onStrike();
+    }
+    const st = clock - tod.strikeT;
+    const pulse = (t0, w) => Math.exp(-Math.max(0, st - t0) / w) * (st >= t0 ? 1 : 0);
+    tod.flash = night * (0.75 * pulse(0, 0.07) + 0.5 * pulse(0.16, 0.06) + 0.35 * pulse(0.32, 0.12));
+    tod.bolt = night * (st < 0.45 ? (st < 0.06 || (st > 0.16 && st < 0.24) || st > 0.32 ? 1.6 : 0.3) : 0);
+  }
+  let onStrike = null;
+  // Frost comes and goes in a slow cycle while it is dreamy: about 22 s creeping in, a pause, then melting.
+  let frostT0 = 0;
+  function frostNow() {
+    const d = tod.cur.dream; if (d < 0.05) { frostT0 = clock; return 0; }
+    const t = (clock - frostT0 + 6) % 62, ease = (x) => x * x * (3 - 2 * x);
+    const f = t < 24 ? ease(t / 24) : t < 38 ? 1 : t < 56 ? 1 - ease((t - 38) / 18) : 0;
+    return f * d;
+  }
   let paused = false;
   window.setPaused = (p) => { paused = !!p; if (!paused) last = performance.now(); };
   // Saver (Low Power Mode or a hot Mac): half the frame rate.
@@ -1141,7 +1306,10 @@ async function main() {
         box-shadow: 0 8px 28px rgba(25, 65, 105, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.65);
         user-select: none; transition: opacity .6s, background .3s, padding .3s; }
       [data-testid=pet-panel].open { background: rgba(240, 249, 255, 0.62); padding: 12px 16px 12px 10px; }
-      [data-testid=pet-panel].night { filter: invert(1) hue-rotate(180deg); }
+      [data-testid=pet-panel].night { color: #d6e4e8; background: rgba(12, 22, 28, 0.5); border-color: rgba(150, 190, 200, 0.18);
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+      .night .pp-btn { background: rgba(40, 60, 70, 0.8); } .night .pp-act.hover .pp-btn { background: rgba(70, 95, 105, 0.95); }
+      .night .pp-bar { background: rgba(214, 228, 232, 0.14); }
       [data-testid=pet-panel].hidden { opacity: 0; }
       .pp-row { display: flex; align-items: center; gap: 0; transition: gap .3s; }
       .open .pp-row { gap: 10px; }
@@ -1327,6 +1495,11 @@ async function main() {
         return a.t > 2.2; } },
     relieved: { start(a) { b.expr = 1; b.mouthT = 1; b.yawT = faceCamera(); },
       update(a) { if (a.t > 0.3 && a.t < 0.4 && !b.air) hop(b.x, b.z, false); return a.t > 1.6; } },
+    shiver: { start(a) { a.dur = rnd(3, 6); a.lookAt = 0; b.expr = Math.random() < 0.5 ? 3 : 8; b.mouthT = 0.2; },
+      update(a) {
+        b.leanZ = 0.045 * Math.sin(a.t * 47); b.syT = 0.9 + 0.015 * Math.sin(a.t * 31);
+        if (a.t > a.lookAt) { a.lookAt = a.t + rnd(0.4, 1.1); b.yawT = faceCamera() + rnd(-1.4, 1.4); b.gazeTU = rnd(-1, 1); }
+        if (a.t > a.dur) { b.leanZ = 0; b.syT = 1; b.expr = 0; return true; } return false; } },
     mope: { start(a) { a.dur = rnd(3, 6); b.expr = 8; b.mouthT = 0.1; b.yawT = faceCamera() + rnd(-0.6, 0.6); },
       update(a) { b.syT = 0.93 + 0.02 * Math.sin(a.t * 1.6); b.leanX = 0.06; if (a.t > a.dur) { b.leanX = 0; b.syT = 1; return true; } return false; } },
   });
@@ -1334,7 +1507,7 @@ async function main() {
   function chooseAct() {
     if (!b.present) return startAct('idle');
     if (pet.foods.some((f) => f.eaten < 0)) return startAct('eat');
-    if (night > 0.5) return startAct('nap');
+    if (night > 0.5) { const r = Math.random(); return startAct(r < 0.4 ? 'shiver' : r < 0.6 ? 'lookAround' : r < 0.78 ? 'nap' : 'wander'); }
     if ((pet.hunger > 0.75 || pet.happy < 0.3) && Math.random() < 0.45) return startAct('mope');
     if ((b.nb.left || b.nb.right) && Math.random() < 0.09) return startAct('travel');
     if (b.swim) return startAct('swim');
@@ -1342,6 +1515,7 @@ async function main() {
     startAct(r < 0.32 ? 'wander' : r < 0.5 ? 'idle' : r < 0.6 ? 'lookAround' : r < 0.7 ? 'dance' : r < 0.77 ? 'spin' : r < 0.83 ? 'wink' : r < 0.89 ? 'giggle' : r < 0.94 ? 'blep' : 'nap');   // 'swim' only on request
   }
   startAct('idle');
+  onStrike = () => { if (b.present && !b.air && b.act && !['eat', 'petted', 'goto'].includes(b.act.name)) setTimeout(() => startAct('surprised'), 120); };
   // ---- Travelling between screens (the native host tells each page where the droplet is) ----
   function post(msg) { try { window.webkit.messageHandlers.droplet.postMessage(msg); } catch {} }
   function project(x, y, z) { const m = cam.vp; const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w]; }
@@ -1434,7 +1608,7 @@ async function main() {
   }
 
   // ---------------- frame
-  const su = new Float32Array(100);
+  const su = new Float32Array(124);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
   // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
@@ -1455,9 +1629,12 @@ async function main() {
     if (now > reportAt) { const m = fSum / Math.max(1, fCount), sd = Math.sqrt(Math.max(0, fSum2 / Math.max(1, fCount) - m * m));
       log(`fps ${(1000 / m).toFixed(1)} frame ms mean ${m.toFixed(2)} sd ${sd.toFixed(2)} max ${fMax.toFixed(1)} act ${b.act.name}`);
       fCount = fSum = fSum2 = fMax = 0; reportAt = now + 10000; }
-    const dt = Math.min(raw, 100) / 1000;
+    step(Math.min(raw, 100) / 1000);
+  }
+  // One frame of simulation and drawing. Called by the loop, or by captureFrame() for videos.
+  function step(dt) {
     clock += dt;
-    night += (nightTarget - night) * (1 - Math.exp(-dt * 2.5));
+    todTick(dt);
 
     updateCamera(clock, dt);
     brain(dt);
@@ -1470,7 +1647,7 @@ async function main() {
     const nrm = M4.mul(R, M4.S(1 / sx, 1 / b.sy, 1 / sx));
     su.set(cam.vp, 0); su.set(model, 16); su.set(nrm, 32);
     su.set([...cam.pos, clock], 48);
-    su.set([...CFG.sun, b.present ? CFG.plaza : -1e4], 52);   // no plaza (and no foam around it) on screens without the droplet
+    su.set([...tod.sun, b.present ? CFG.plaza : -1e4], 52);   // no plaza (and no foam around it) on screens without the droplet
     su.set([...cam.right, cam.tan], 56);
     su.set([...cam.up, cam.asp], 60);
     su.set([...cam.fwd, CFG.plazaTop], 64);
@@ -1481,6 +1658,9 @@ async function main() {
     su.set([ripples[0].x, ripples[0].z, clock - ripples[0].t0, ripples[0].a], 88);
     su.set([ripples[1].x, ripples[1].z, clock - ripples[1].t0, ripples[1].a], 92);
     su.set([b.gazeU, b.gazeV, b.mouth, 0], 96);
+    { const T = tod.cur;
+      su.set([...T.zen, T.cloud], 100); su.set([...T.hor, T.fog], 104); su.set([...T.sunCol, T.light], 108);
+      su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120); }
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -1508,11 +1688,12 @@ async function main() {
       if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
     }
     sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes);
-    if (b.present && pet.fx.length) {
+    {
       let n = 0;
-      for (const f of pet.fx) { if (n >= MAXFX) break; const life = (clock - f.t0) / f.dur;
+      if (b.present) for (const f of pet.fx) { if (n >= MAXFX) break; const life = (clock - f.t0) / f.dur;
         fxInst.set([f.x, f.y + f.rise * life, f.z, f.size * (life < 0.15 ? life / 0.15 : 1), f.kind, Math.min(1, (1 - life) * 2.5), 0, 0], n++ * 8); }
-      device.queue.writeBuffer(fxIB, 0, fxInst, 0, n * 8); sp.setPipeline(fxPipe); sp.setVertexBuffer(0, fxIB); sp.draw(6, n);
+      n = ambientFx(n);
+      if (n) { device.queue.writeBuffer(fxIB, 0, fxInst, 0, n * 8); sp.setPipeline(fxPipe); sp.setVertexBuffer(0, fxIB); sp.draw(6, n); }
     }
     sp.end();
 
@@ -1525,13 +1706,20 @@ async function main() {
     if (nGlass) { lp.setPipeline(lensPipe); lp.setBindGroup(0, lensBg); lp.setVertexBuffer(0, glassBuf); lp.draw(6, nGlass); }
     lp.end(); }
 
-    device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, night, CFG.glassAberration, CFG.lensAberration, 0, 0, 0]));
+    const G2 = tod.cur;
+    device.queue.writeBuffer(compU, 0, new Float32Array([canvas.width, canvas.height, tod.flash, CFG.glassAberration, CFG.lensAberration, G2.grain, G2.glow, clock,
+      ...G2.tint, G2.exposure, G2.sat, G2.contrast, G2.vignette, frostNow(), ...G2.lift, 0]));
     const cp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
     cp.setPipeline(compPipe); cp.setBindGroup(0, compBg); cp.draw(3); cp.end();
     device.queue.submit([enc.finish()]);
     if (DEBUG) hudEl.textContent = `act ${b.act.name}  swim ${b.swim}  t ${clock.toFixed(1)}`;
   }
-  requestAnimationFrame(frame);
+  // Video capture (?capture): the loop stops, and each captureFrame(dt) draws one frame and returns
+  // it as a JPEG blob, so a clip renders at an even frame rate however slow the browser is.
+  const CAPTURE = q.has('capture');
+  window.captureFrame = (dt) => new Promise((res) => { step(dt); canvas.toBlob(res, 'image/jpeg', 0.9); });
+  window.droplet && 0;
+  if (!CAPTURE) requestAnimationFrame(frame);
   log('ocean started, model ' + (MODEL ? 'ok' : 'missing'));
   if (hosted) post({ ready: true });
 }
