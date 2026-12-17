@@ -930,8 +930,10 @@ fn battleFx(c0 : vec3f, uv : vec2f, l : f32) -> vec3f {
   // The hour's grade. A soft glow (morning) spreads bright areas into their surroundings.
   if (U.glow > 0.001) {
     var acc = vec3f(0.0);
+    // The sample pattern turns from pixel to pixel: a fixed pattern would print faint copies of small bright things (a "!").
+    let jit = fract(sin(dot(floor(uv0 * U.viewport), vec2f(12.9898, 78.233))) * 43758.5453);
     for (var k = 0; k < 10; k++) {
-      let ang = f32(k) * 2.39996; let rad = 0.006 + 0.0035 * f32(k);
+      let ang = f32(k) * 2.39996 + jit * 6.2832; let rad = 0.006 + 0.0035 * (f32(k) + jit);
       let s = textureSampleLevel(sceneTex, samp, clamp(uv0 + vec2f(cos(ang), sin(ang) * U.viewport.x / U.viewport.y) * rad, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
       acc += max(s - vec3f(0.72), vec3f(0.0));
     }
@@ -2172,6 +2174,14 @@ async function main() {
       const floor = CFG.plazaTop + 0.24 * 0.45;
       if (f.y < floor) { f.y = floor; f.vy = -f.vy * 0.35; if (Math.abs(f.vy) < 1) { f.landed = true; f.vy = 0; } }
     }
+    // Food must always be somewhere the droplet can stand. If a candy ends up against the tree's fence, the
+    // toy box, Sprig's corner or a snowman (the droplet keeps further from them than the candy does), it rolls clear.
+    for (const f of pet.foods) {
+      if (!f.landed || f.eaten >= 0) continue;
+      const [rx, rz] = dropReach(f.x, f.z), dx = rx - f.x, dz = rz - f.z, d = Math.hypot(dx, dz);
+      if (d < 0.01) continue;
+      const step = Math.min(d, dt * 1.6); f.x += dx / d * step; f.z += dz / d * step; f.spin += step * 3;
+    }
     pet.foods = pet.foods.filter((f) => f.eaten < 0 || clock - f.eaten < 1.2);
     pet.poops = pet.poops.filter((p) => p.clean < 0 || clock - p.clean < 0.5);
     pet.fx = pet.fx.filter((f) => clock - f.t0 < f.dur);
@@ -2199,7 +2209,7 @@ async function main() {
     if (!b.present || pet.foods.filter((f) => f.eaten < 0).length >= 3) return;
     let x = 0, z = 0;
     for (let k = 0; k < 30; k++) {
-      [x, z] = spot(0.9);
+      [x, z] = dropReach(...spot(0.9));
       if (Math.hypot(x - b.x, z - b.z) > 1.4 && pet.foods.every((f) => Math.hypot(x - f.x, z - f.z) > 1)) break;
     }
     pet.foods.push({ x, y: 7, z, vy: 0, spin: rnd(0, 6), landed: false, eaten: -1 });
@@ -3031,8 +3041,8 @@ async function main() {
         if (a.phase === 2) {
           let ux = bot.x - b.x, uz = bot.z - b.z; const d = Math.hypot(ux, uz) || 1; ux /= d; uz /= d;
           let fx = clamp(b.x + ux * 1.35, -P + 0.8, P - 0.8), fz = clamp(b.z + uz * 1.35, -P + 0.8, P - 0.8);
-          [fx, fz] = pushOutOfTree(fx, fz, 0.5);
-          if (Math.hypot(fx - NEST.x, fz - NEST.z) < NEST.r + 0.4) [fx, fz] = spot(1);
+          [fx, fz] = dropReach(fx, fz);
+          if (Math.hypot(fx - NEST.x, fz - NEST.z) < NEST.r + 0.4) [fx, fz] = dropReach(...spot(1));
           a.drop = [fx, fz]; bot.look = [b.x, b.z];
           if (botGo(fx + ux * 0.5, fz + uz * 0.5, 1.8)) { a.phase = 3; a.t1 = a.t; } return a.t > 30; }
         if (a.phase === 3) { bot.hoverT = 0.12; for (const m of bot.arms) m.pT = 0.85;
@@ -3328,6 +3338,10 @@ async function main() {
   // =====================================================================================
   // The world they share: obstacles, paths around them, the invisible fence, and the rescue drone.
   // =====================================================================================
+  // PLACEMENT RULE (keep it when the scenery changes for a holiday, season or event): every fixed piece of
+  // scenery is listed in dropObs, botObs and toyObs below (and in addPoop's list), and anything that is picked
+  // up or eaten is placed with dropReach, so it can never rest closer to scenery than the droplet itself may
+  // stand. New scenery goes in those lists, never only in the mesh, or things land where no one can reach them.
   // Round obstacles, each radius already grown by the mover's own footprint.
   function dropObs() {
     const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.72 }, { x: STATION.x, z: STATION.z, r: STATION.r + D_RAD }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + D_RAD }];
@@ -3341,6 +3355,8 @@ async function main() {
   function chargeZoneOn() {
     return !(battle.on || b.carried || (b.act && ['tossBattery', 'carried'].includes(b.act.name)));
   }
+  // A spot the droplet can really stand on: out of every obstacle and Sprig's corner, inside its fence.
+  function dropReach(x, z) { return settle(x, z, [...dropObs(), { x: STATION.x, z: STATION.z, r: CHARGE_ZONE + 0.15 }], BOUND_D); }
   const inChargeZone = (x, z, m = 0) => chargeZoneOn() && Math.hypot(x - STATION.x, z - STATION.z) < CHARGE_ZONE + m;
   // What the droplet plans its hops around: the obstacles, Sprig itself, and the charging corner when it is busy.
   function dropNavObs() {
@@ -4401,7 +4417,11 @@ async function main() {
       else { t.w = t.w.map((v) => v * Math.exp(-dt * 7)); align(t, dt); }
       const lip = BOUND_T - 0.45;   // the plaza's edge has a slight lip: nothing comes to rest against the fence
       if (Math.abs(t.x) > lip) t.vx -= Math.sign(t.x) * 2.2 * dt; if (Math.abs(t.z) > lip) t.vz -= Math.sign(t.z) * 2.2 * dt;
-      if (Math.hypot(t.vx, t.vz) < 0.03) t.vx = t.vz = 0;
+      // Like food, a toy never comes to rest where the droplet cannot get near enough to pick it up
+      // (tight against the tree's fence, in Sprig's corner): it rolls gently clear instead.
+      const [rx, rz] = dropReach(t.x, t.z), rd = Math.hypot(rx - t.x, rz - t.z);
+      if (rd > D_RAD + t.r) { t.vx += (rx - t.x) / rd * 1.6 * dt; t.vz += (rz - t.z) / rd * 1.6 * dt; }
+      else if (Math.hypot(t.vx, t.vz) < 0.03) t.vx = t.vz = 0;
     }
     const wl = Math.hypot(...t.w); if (wl > 1e-4) { t.R = M4.mul(rotAxis(t.w, wl * dt), t.R); ortho(t.R); }
     if (t.fromBox && Math.hypot(t.x - TOYBOX.x, t.z - TOYBOX.z) > TOYBOX.r + t.r + 0.05) t.fromBox = false;
