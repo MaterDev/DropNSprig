@@ -2201,7 +2201,7 @@ async function main() {
     pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(...pushOutOfTree(x, z, 0.5)));   // older saves may sit where the tree now stands
     pet.nextPoop = s.nextPoop || 0;
     if (s.aff) for (const k in pet.aff) pet.aff[k] = clamp(+s.aff[k] || 0, 0, 1);
-    if (MANI.includes(s.home)) pet.home = s.home;
+    if (MANI.includes(s.home)) { pet.home = s.home; pet.homeAt = clock + 2.5; }   // it wakes up in its home form each time
     if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
     savePet();
   };
@@ -2641,6 +2641,13 @@ async function main() {
   window.petFresh = () => {
     pet.home = MANI[Math.floor(Math.random() * MANI.length)]; pet.aff[pet.home] = 0.7; log('home form: ' + pet.home);
     pet.homeAt = clock + 2.5;
+  };
+  // The owner picks the favourite form from the menu: it becomes home, and the droplet shows it straight away.
+  window.petHome = (k) => {
+    if (!MANI.includes(k)) return;
+    pet.home = k; pet.aff[k] = Math.max(pet.aff[k], 0.8); pet.homeAt = 0; log('home form chosen: ' + k);
+    if (b.mani !== k && !battle.on) manifest(k);
+    savePet();
   };
   function affTick(dt) {
     if (pet.home && pet.aff[pet.home] < 0.35) pet.aff[pet.home] = 0.35;   // it never quite leaves home

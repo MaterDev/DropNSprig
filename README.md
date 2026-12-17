@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/jclarkfolklore/DropNSprig/main/inst
 ```
 
 Every new install gets **its own colours** for Drop and Sprig, and **its own favourite form**, so
-yours won't look quite like anyone else's.
+yours won't look quite like anyone else's. You can pick a different favourite form from the menu.
 
 ## Meet them
 
@@ -106,6 +106,7 @@ Everything is under the **droplet in your menu bar**.
 |---|---|
 | **Feed, Pet, Clean Up, Battle!** | Look after Drop. You can also click the empty desktop to send it somewhere. |
 | **Droplet Style, Helper Style** | Change Drop's and Sprig's colours. |
+| **Favourite Form** | Pick the form Drop likes best. It shows it straight away and wears it more often. |
 | **Live Wallpaper** | Turn the live wallpaper on or off. |
 | **Use Still DropNSprig Picture** | A normal (not moving) desktop picture of the plaza that still changes with the time of day. |
 | **Choose Another Wallpaper…** | Turns DropNSprig off and opens Wallpaper settings. |

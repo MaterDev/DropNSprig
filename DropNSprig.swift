@@ -155,6 +155,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let messItem = NSMenuItem(title: "Plaza: clean", action: nil, keyEquivalent: "")
     let cleanItem = NSMenuItem(title: "Clean Up", action: #selector(petClean), keyEquivalent: "")
     var styleItems: [NSMenuItem] = []
+    var homeItems: [NSMenuItem] = []
     var pointerTimer: Timer?
     var rebuildWork: DispatchWorkItem?
     let liveItem = NSMenuItem(title: "Live Wallpaper", action: #selector(toggleLive), keyEquivalent: "")
@@ -283,6 +284,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             parent.submenu = sub; menu.addItem(parent)
         }
+        // The droplet's favourite (home) form: picked at random for a new droplet, and the owner can choose another.
+        let favSub = NSMenu(), fav = NSMenuItem(title: "Favourite Form", action: nil, keyEquivalent: "")
+        favSub.autoenablesItems = false
+        for (key, name) in [("halo", "Angelic"), ("cube", "Cubey"), ("frost", "Frosty"), ("ghost", "Ghostly"), ("glow", "Glowing"), ("imp", "Impish"),
+                            ("prickly", "Prickly"), ("rainbow", "Rainbow"), ("star", "Starry"), ("stormy", "Stormy"), ("sugar", "Sugar rush")] {
+            let m = NSMenuItem(title: name, action: #selector(pickHome(_:)), keyEquivalent: "")
+            m.representedObject = key; m.target = self; favSub.addItem(m); homeItems.append(m)
+        }
+        fav.submenu = favSub; menu.addItem(fav)
         menu.addItem(.separator())
         loginItem.target = self; menu.addItem(loginItem)
         let un = NSMenuItem(title: "Uninstall DropNSprig…", action: #selector(uninstall), keyEquivalent: "")
@@ -308,6 +318,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.state = loginOn ? .on : .off
         loginItem.isEnabled = Bundle.main.bundleIdentifier != nil
         let style = petState["style"] as? [String: String] ?? [:]
+        let home = petState["home"] as? String
+        for m in homeItems { m.state = (m.representedObject as? String) == home ? .on : .off; m.isEnabled = live }
         for m in styleItems { if let p = m.representedObject as? [String] { m.state = (style[p[0]] ?? (p[0] == "droplet" ? "ocean" : "elf")) == p[1] ? .on : .off } }
     }
     func toDroplet(_ code: String) { if dropletAt < walls.count { walls[dropletAt].js(code) } }
@@ -315,6 +327,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func petPet() { toDroplet("window.petPet && window.petPet()") }
     @objc func petClean() { toDroplet("window.petClean && window.petClean()") }
     @objc func petBattle() { toDroplet("window.petBattle && window.petBattle()") }
+    @objc func pickHome(_ sender: NSMenuItem) {
+        guard let k = sender.representedObject as? String else { return }
+        toDroplet("window.petHome && window.petHome('\(k)')")
+    }
     @objc func pickStyle(_ sender: NSMenuItem) {
         guard let p = sender.representedObject as? [String], p.count == 2 else { return }
         toDroplet("window.setStyle && window.setStyle('\(p[0])', '\(p[1])')")
