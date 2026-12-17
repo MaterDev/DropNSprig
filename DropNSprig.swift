@@ -1,4 +1,4 @@
-// CheckerWater: shows web/index.html as a live desktop wallpaper, one window per screen,
+// DropNSprig: shows web/index.html as a live desktop wallpaper, one window per screen,
 // sitting just below the desktop icons. Each screen runs its own simulation and renders at
 // that screen's own refresh rate (no video, so no frame-rate mismatch).
 //
@@ -7,7 +7,7 @@
 // when displays change.
 //
 // It never traps anyone: the menu-bar droplet can turn the live wallpaper off (the normal desktop
-// picture shows again), set a still Checker Water picture, open the system Wallpaper settings, quit
+// picture shows again), set a still DropNSprig picture, open the system Wallpaper settings, quit
 // or uninstall. If the desktop picture is changed in System Settings, Finder or Photos while it runs,
 // it steps aside on its own so the new picture shows.
 
@@ -24,10 +24,10 @@ let webDir: URL = {
 }()
 let indexURL = webDir.appendingPathComponent("index.html")
 
-/// The installed app logs to ~/Library/Logs/CheckerWater.log; the development binary to stderr.
+/// The installed app logs to ~/Library/Logs/DropNSprig.log; the development binary to stderr.
 let logFile: FileHandle? = {
     guard Bundle.main.bundleIdentifier != nil else { return nil }
-    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/CheckerWater.log")
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DropNSprig.log")
     if let a = try? FileManager.default.attributesOfItem(atPath: url.path), (a[.size] as? Int ?? 0) > 2_000_000 {
         try? FileManager.default.removeItem(at: url)
     }
@@ -248,11 +248,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ---- The pet: a menu-bar menu, and clicks on the desktop ----
     func setUpMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Checker Water droplet")
+        item.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "DropNSprig")
         let menu = NSMenu()
         menu.delegate = self
         liveItem.target = self; menu.addItem(liveItem)
-        for (title, sel) in [("Use Still Checker Water Picture", #selector(useStill)),
+        for (title, sel) in [("Use Still DropNSprig Picture", #selector(useStill)),
                              ("Choose Another Wallpaper…", #selector(openWallpaperSettings))] {
             let m = NSMenuItem(title: title, action: sel, keyEquivalent: ""); m.target = self; menu.addItem(m)
         }
@@ -283,9 +283,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         loginItem.target = self; menu.addItem(loginItem)
-        let un = NSMenuItem(title: "Uninstall Checker Water…", action: #selector(uninstall), keyEquivalent: "")
+        let un = NSMenuItem(title: "Uninstall DropNSprig…", action: #selector(uninstall), keyEquivalent: "")
         un.target = self; menu.addItem(un)
-        let q = NSMenuItem(title: "Quit Checker Water", action: #selector(quit), keyEquivalent: "q")
+        let q = NSMenuItem(title: "Quit DropNSprig", action: #selector(quit), keyEquivalent: "q")
         q.target = self; menu.addItem(q)
         menu.autoenablesItems = false
         item.menu = menu
@@ -426,10 +426,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard tell else { return }
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
-        a.messageText = "Checker Water stepped aside"
-        a.informativeText = "You picked a new desktop picture, so the live wallpaper is off and your picture shows. To bring Checker Water back, click the droplet in the menu bar and turn on Live Wallpaper."
+        a.messageText = "DropNSprig stepped aside"
+        a.informativeText = "You picked a new desktop picture, so the live wallpaper is off and your picture shows. To bring DropNSprig back, click the droplet in the menu bar and turn on Live Wallpaper."
         a.addButton(withTitle: "OK")
-        a.addButton(withTitle: "Quit Checker Water")
+        a.addButton(withTitle: "Quit DropNSprig")
         if a.runModal() == .alertSecondButtonReturn { quit() }
     }
     @objc func toggleLive() { live.toggle(); rebuild() }
@@ -438,11 +438,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recentPickerApp = Date()
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension")!)
     }
-    /// Sets the still Checker Water picture (it follows the time of day) as the normal desktop picture.
+    /// Sets the still DropNSprig picture (it follows the time of day) as the normal desktop picture.
     @objc func useStill() {
-        guard let src = Bundle.main.url(forResource: "Checker Water", withExtension: "heic") else { return }
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Checker Water")
-        let dst = dir.appendingPathComponent("Checker Water.heic")
+        guard let src = Bundle.main.url(forResource: "DropNSprig", withExtension: "heic") else { return }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/DropNSprig")
+        let dst = dir.appendingPathComponent("DropNSprig.heic")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: dst)
         do { try FileManager.default.copyItem(at: src, to: dst) } catch { log("still: \(error)"); return }
@@ -479,7 +479,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func migrateOldSettings() {
         guard defaults.string(forKey: "pet") == nil else { return }
-        for domain in ["local.checker-water", "CheckerWater"] {
+        for domain in ["io.github.jclarkfolklore.checker-water", "local.checker-water", "CheckerWater"] {
             if let pet = UserDefaults(suiteName: domain)?.string(forKey: "pet") { defaults.set(pet, forKey: "pet"); log("pet moved from \(domain)"); return }
         }
     }
@@ -491,7 +491,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func uninstall() {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
-        a.messageText = "Uninstall Checker Water?"
+        a.messageText = "Uninstall DropNSprig?"
         a.informativeText = "This stops the live wallpaper, removes it from your login items and moves the app to the Trash. Your normal desktop picture shows again."
         a.addButton(withTitle: "Uninstall")
         a.addButton(withTitle: "Cancel")

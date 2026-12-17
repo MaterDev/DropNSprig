@@ -1,6 +1,6 @@
-# Checker Water
+# DropNSprig
 
-**A live 3D wallpaper for macOS, with a little jelly droplet who lives on it.**
+**A live 3D wallpaper for macOS: Drop, a little jelly droplet, and Sprig, its robot-elf friend.**
 
 A checker plaza floats on a calm sea, with snow, a decorated tree, candy canes and icebergs. The
 droplet hops about, plays, naps, gets hungry, battles its robot-elf friend Sprig, splits into copies
@@ -9,7 +9,7 @@ your Mac's clock, from a pastel morning to an eerie night.
 
 <p align="center"><img src="docs/teaser.gif" width="480" alt="The droplet changing forms on the plaza"></p>
 
-▶ **[Watch every transformation (64 s video)](https://github.com/jclarkfolklore/checker-water/releases/latest/download/Checker-Water-every-form.mp4)**
+▶ **[Watch every transformation (64 s video)](https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig-every-form.mp4)**
 
 | Day | Night |
 |---|---|
@@ -17,17 +17,17 @@ your Mac's clock, from a pastel morning to an eerie night.
 
 ## Install
 
-Checker Water needs **macOS 26 (Tahoe) or later** on Apple silicon or Intel. It's free.
+DropNSprig needs **macOS 26 (Tahoe) or later** on Apple silicon or Intel. It's free.
 
 ### Download (recommended)
 
-1. Download **[CheckerWater.dmg](https://github.com/jclarkfolklore/checker-water/releases/latest/download/CheckerWater.dmg)**
-   from the [latest release](https://github.com/jclarkfolklore/checker-water/releases/latest).
-2. Open it and drag **Checker Water** onto **Applications**.
-3. Open Checker Water from Applications. It's a hobby app without an Apple developer signature, so
+1. Download **[DropNSprig.dmg](https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig.dmg)**
+   from the [latest release](https://github.com/jclarkfolklore/DropNSprig/releases/latest).
+2. Open it and drag **DropNSprig** onto **Applications**.
+3. Open DropNSprig from Applications. It's a hobby app without an Apple developer signature, so
    the first time, macOS says it can't check it:
    - Click **Done**.
-   - Open **System Settings → Privacy & Security**, scroll down to *"Checker Water was blocked"*
+   - Open **System Settings → Privacy & Security**, scroll down to *"DropNSprig was blocked"*
      and click **Open Anyway**.
    - Click **Open Anyway** again and enter your password.
 
@@ -36,7 +36,7 @@ Checker Water needs **macOS 26 (Tahoe) or later** on Apple silicon or Intel. It'
 ### Or in Terminal (one line, no security prompt)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jclarkfolklore/checker-water/main/install.sh | zsh
+curl -fsSL https://raw.githubusercontent.com/jclarkfolklore/DropNSprig/main/install.sh | zsh
 ```
 
 This downloads the latest release, puts it in Applications and opens it.
@@ -48,25 +48,28 @@ Everything lives under the **droplet in the menu bar**:
 | Menu item | What it does |
 |---|---|
 | **Live Wallpaper** | Turns the live wallpaper on or off. Off, your normal desktop picture shows. |
-| **Use Still Checker Water Picture** | Sets an ordinary desktop picture of the plaza that follows the time of day, and turns the live one off. |
+| **Use Still DropNSprig Picture** | Sets an ordinary desktop picture of the plaza that follows the time of day, and turns the live one off. |
 | **Choose Another Wallpaper…** | Turns the live one off and opens Wallpaper settings so you can pick anything else. |
 | **Feed, Pet, Clean Up, Battle!** | Look after the droplet. Click the bare desktop to send it somewhere. |
 | **Droplet Style, Helper Style** | Recolour the droplet and Sprig. |
 | **Open at Login** | Start with your Mac, or not. |
-| **Uninstall Checker Water…** | Removes it completely. |
-| **Quit Checker Water** | Stops it until you open it again. |
+| **Uninstall DropNSprig…** | Removes it completely. |
+| **Quit DropNSprig** | Stops it until you open it again. |
 
 **Switching back to a normal wallpaper.** Just pick one in **System Settings → Wallpaper** as
-usual. Checker Water notices and steps aside, so your picture shows. Turn it back on any time with
-**Live Wallpaper**. (macOS's wallpaper list only shows pictures and Apple's own aerials, so the live
-wallpaper itself can't appear there. The still Checker Water picture can, once you've used it.)
+usual. DropNSprig notices and steps aside, so your picture shows. Turn it back on any time with
+**Live Wallpaper**.
 
-**Uninstalling.** Choose **Uninstall Checker Water…** in the menu, or drag the app to the Trash,
+**Why it isn't in the Wallpaper list.** macOS gives apps no public way to add a live wallpaper to
+System Settings → Wallpaper, so DropNSprig runs from the menu bar instead. The still DropNSprig
+picture does appear there, under Your Photos, once you've used it.
+
+**Uninstalling.** Choose **Uninstall DropNSprig…** in the menu, or drag the app to the Trash,
 or run `./uninstall.sh` from this repo.
 
 **Power.** It pauses on covered or sleeping screens and while the Mac is locked, draws less on
 screens without the droplet, and halves its work in Low Power Mode or when the Mac runs hot. Its log
-is `~/Library/Logs/CheckerWater.log`.
+is `~/Library/Logs/DropNSprig.log`.
 
 ## Every form
 
@@ -259,7 +262,7 @@ also sets its position and size.
 
 ## Building it yourself
 
-- `CheckerWater.swift` is the native host. It puts one borderless window per screen just below the
+- `DropNSprig.swift` is the native host. It puts one borderless window per screen just below the
   desktop icons, each with a WKWebView. It feeds the pointer position to the page, pauses while
   screens sleep or the session is locked, rebuilds when displays change, and holds the menu-bar
   controls, the login item and the step-aside logic.
@@ -267,5 +270,5 @@ also sets its position and size.
 - `packaging/` holds the app icon, the time-of-day still picture and the DMG's read-me.
 - `tools/make-heic.swift` packs still renders into the time-of-day HEIC picture.
 
-`./package.sh 2.0` builds `dist/Checker Water.app` (universal, ad-hoc signed), `dist/CheckerWater.dmg`
-and `dist/CheckerWater.zip`, which is what `install.sh` downloads from the release.
+`./package.sh 2.0` builds `dist/DropNSprig.app` (universal, ad-hoc signed), `dist/DropNSprig.dmg`
+and `dist/DropNSprig.zip`, which is what `install.sh` downloads from the release.
