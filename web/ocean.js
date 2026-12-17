@@ -46,6 +46,9 @@ const CFG = {
                [14, -150, 12, 2.0], [84, -170, 11, 0.9], [-28, -195, 15, 2.9], [60, -225, 17, 1.6], [-100, -235, 14, 0.7]],
   island: [-20, -330, 75, 11, 40],
   snowFlakes: 6000,      // falling snow (Christmas)
+  // The season's theme. Winter-only play (the snowman, belly-sliding, catching snowflakes) is offered only
+  // while this is 'winter': when the scenery changes for another season or event, those turn off with it.
+  season: 'winter',
   icebergs: [[-38, -60, 4, 0.3], [34, -80, 6, 1.4], [40, -32, 2.5, 2.2], [-75, -140, 9, 0.9], [100, -190, 12, 2.8], [-20, -26, 1.6, 1.9]],   // x, z, size, yaw
   renderScale: null,     // 3D resolution relative to the screen; null = automatic (0.6 on Retina)
   targetFps: 60,         // the screen with the droplet
@@ -2052,6 +2055,7 @@ async function main() {
 
   // ---------------- the droplet: physics and an animation library
   const P = CFG.plaza, SZ = CFG.blobSize, G = 18;
+  const WINTER = CFG.season === 'winter';   // winter-only play is on (see CFG.season)
   const onPlaza = (x, z, m = 0) => Math.abs(x) < P - m && Math.abs(z) < P - m;
   const groundAt = (x, z, t) => onPlaza(x, z, 0.15) ? CFG.plazaTop : waveHeight(x, z, t) - 0.42 * SZ;
   const hosted = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.droplet);
@@ -2624,6 +2628,8 @@ async function main() {
       stormy: 0.06 + 0.5 * Math.max(0, 0.6 - hp) + (ev ? 0.04 : 0), ghost: night ? 0.22 : ev ? 0.05 : 0,
       cube: night ? 0.03 : 0.14, star: night || ev ? 0.16 : 0.02 };
     if (aff) for (const k in w) if (w[k] > 0) w[k] += aff[k] || 0;
+    // Its favourite form is its default: possible at any hour, and much the likeliest (only for the droplet itself, not split copies).
+    if (aff && pet.home) w[pet.home] = Math.max(w[pet.home], 0) + 1.5;
     return w;
   }
   const pickW = (w, not) => { const ks = Object.keys(w).filter((k) => w[k] > 0 && k !== not); let x = Math.random() * ks.reduce((t, k) => t + w[k], 0);
@@ -2697,7 +2703,7 @@ async function main() {
     for (const k of MANI) F[k] += ((b.mani === k ? 1 : 0) - F[k]) * ease1(b.mani === k ? 1.8 : 1.2, dt);
     if (b.prevHunger != null && pet.hunger < b.prevHunger - 0.08) b.sugarAt = clock; b.prevHunger = pet.hunger;   // a treat just went down
     if (b.mani && (clock > b.maniUntil || battle.on || F.devil > 0.4 || F.sick > 0.4)) b.mani = null;
-    if (pet.homeAt && clock > pet.homeAt) { pet.homeAt = 0; if (!b.mani) manifest(pet.home); savePet(); }   // a new droplet shows its home form
+    if (pet.homeAt && clock > pet.homeAt) { pet.homeAt = 0; if (pet.home && b.mani !== pet.home && !battle.on) manifest(pet.home); savePet(); }   // back to its favourite form
     const free = b.present && !battle.on && !b.carried && F.devil < 0.3 && F.sick < 0.3 && F.wings < 0.2 && !asleep();
     if (!b.mani && free && clock - (b.sugarAt || -99) < 6 && clock - b.maniAt > 20) manifest('sugar');
     else if (!b.mani && free && clock > b.maniNext) {
@@ -2904,7 +2910,8 @@ async function main() {
       case 'bubbles': return free('wand');
       case 'stargaze': return free('scope');
       case 'buildTower': return tower.n === 0 && [0, 1, 2, 3].every((i) => free('block' + i));
-      case 'buildSnowman': return !snowman;
+      case 'buildSnowman': return WINTER && (!snowman || snowman.stage < 4);   // a new one, or finishing one it started
+      case 'bellySlide': case 'catchSnow': return WINTER;
       case 'twins': return dropCount() === 1;
     }
     return true;
@@ -2927,6 +2934,8 @@ async function main() {
     if (pet.happy > 0.88 - 0.12 * pet.aff.wings && clock > b.flyAt && r < 0.3) { b.flyAt = clock + rnd(70, 160); return startAct('fly'); }
     if ((pet.hunger > 0.75 || pet.happy < 0.3) && r < 0.5) return startAct('mope');
     if (b.mani === 'sugar' && r < 0.55) return startAct(Math.random() < 0.5 ? 'dance' : 'wander');   // too fizzy to sit still
+    // A snowman left half-built is not forgotten: it goes back to finish it soon (or it melts, see worldTick).
+    if (snowman && snowman.stage < 4 && WINTER && pet.energy > 0.2 && r < 0.45) return startAct('buildSnowman');
     if (b.swim) { b.gotoTarget = viewSpot(1.2); return startAct('goto'); }   // somehow in the water: straight back onto the plaza
     const W = Object.entries(DAY_PLAN[per]).filter(([k]) => available(k) && (!TOY_ACTS.includes(k) || pet.energy > 0.2));
     let x = Math.random() * W.reduce((s, [, w]) => s + w, 0);
@@ -3934,7 +3943,8 @@ async function main() {
     t.on = false; t.merging = false; t.mind = null; b.vol = Math.min(1, b.vol + t.vol); b.scaleT = Math.cbrt(b.vol); b.svy += 3 + 3 * t.scale;
     addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.5, z: b.z, size: 0.7 + 0.5 * t.scale, dur: 0.4, v: 1 });
     addFx(1, b.x, CFG.plazaTop + 0.7, b.z, 6, 0.4, 0.08, 0.5, 0.8);
-    if (dropCount() === 1) { b.vol = 1; b.scaleT = 1; split.gather = false; addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4); log('split: whole again'); }
+    if (dropCount() === 1) { b.vol = 1; b.scaleT = 1; split.gather = false; if (pet.home) pet.homeAt = clock + 1.2;   // whole again: back to its favourite form
+      addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4); log('split: whole again'); }
   }
   function mergeTwins() { for (const t of TWS) mergeOne(t); }
   function gatherUp() {
@@ -4207,7 +4217,12 @@ async function main() {
         a.phase = 0; a.k = 0; const obs = dropObs();
         const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.95 && inView(x, z, 0.7) && !inChargeZone(x, z, 2.2) && Math.max(Math.abs(x), Math.abs(z)) < BOUND_D - 2.0
           && obs.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + 2.0) && Math.hypot(x - NEST.x, z - NEST.z) > NEST.r + 2.2);
-        if (snowman || !pats.length) { a.none = true; return; }
+        if (snowman && snowman.stage < 4) {   // pick up where it left off: the next ball, or the face and hat
+          const S = snowman; S.rolling = null; S.flying = null; a.k = S.balls.length; a.there0 = false;
+          if (a.k >= 3) { a.phase = 2; a.t1 = 0; a.pops = 0; }
+          log('snowman: back to finish it'); return;
+        }
+        if (snowman || !pats.length || !WINTER) { a.none = true; return; }
         const [x, z] = pats[Math.floor(Math.random() * pats.length)];
         snowman = { x, z, foot: 0.1, stage: 0, balls: [], melt: 0, rolling: null, flying: null, faceK: 0, yaw: Math.atan2(cam.pos[0] - x, cam.pos[2] - z) }; },
       end() { if (snowman) { snowman.rolling = null; snowman.flying = null; if (!snowman.balls.length) snowman = null; } },
@@ -4491,6 +4506,8 @@ async function main() {
     // The snowman melts in the sun (not at night), and is gone when it has.
     if (snowman && !(b.act && b.act.name === 'buildSnowman')) {
       const per = period(); snowman.melt += dt * (per === 'day' ? 1 / 1500 : per === 'morning' || per === 'evening' ? 1 / 3000 : 0);
+      // Left unfinished, it always resolves: unless it is finished, it slumps away within about five minutes, day or night.
+      if (snowman.stage < 4) snowman.melt += dt / 300;
       if (snowman.melt >= 1) { addFx(6, snowman.x, CFG.plazaTop + 0.3, snowman.z, 4, 0.3, 0.25, 0.3, 1.0); snowman = null; }
       else snowman.foot = snowman.balls.length ? snowman.balls[0].r * (1 - 0.3 * snowman.melt) : 0.1;
     }
