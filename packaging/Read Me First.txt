@@ -1,0 +1,25 @@
+Checker Water: a live wallpaper for macOS 26 or later
+
+1. Drag Checker Water onto Applications.
+
+2. Open it from Applications. It's a free hobby app without an Apple developer
+   signature, so the first time macOS says it can't check it:
+     - Click Done.
+     - Open System Settings > Privacy & Security, scroll down to
+       "Checker Water was blocked", and click Open Anyway.
+     - Click Open Anyway again and enter your password.
+   After that it opens normally, and it starts by itself when you log in.
+
+3. A droplet appears in the menu bar. That's where everything is:
+     Live Wallpaper                      turn the live wallpaper on or off
+     Use Still Checker Water Picture     a normal desktop picture that follows the time of day
+     Choose Another Wallpaper…           opens Wallpaper settings, with the live one off
+     Feed, Pet, Clean Up, Battle!        look after the droplet
+     Open at Login                       start with your Mac, or not
+     Uninstall Checker Water…            removes it completely
+     Quit Checker Water
+
+If you pick a new desktop picture in System Settings while it's running, Checker Water
+steps aside by itself so your picture shows.
+
+More: https://github.com/jclarkfolklore/checker-water

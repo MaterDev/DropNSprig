@@ -5,9 +5,15 @@
 // The host also feeds the pointer position to the page (the wallpaper never receives mouse
 // events itself), pauses rendering while screens sleep or the session is locked, and rebuilds
 // when displays change.
+//
+// It never traps anyone: the menu-bar droplet can turn the live wallpaper off (the normal desktop
+// picture shows again), set a still Checker Water picture, open the system Wallpaper settings, quit
+// or uninstall. If the desktop picture is changed in System Settings, Finder or Photos while it runs,
+// it steps aside on its own so the new picture shows.
 
 import Cocoa
 import WebKit
+import ServiceManagement
 
 let exeDir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
 // Inside an app bundle the page is in Contents/Resources/web; in the source folder it sits beside the binary.
@@ -18,8 +24,19 @@ let webDir: URL = {
 }()
 let indexURL = webDir.appendingPathComponent("index.html")
 
+/// The installed app logs to ~/Library/Logs/CheckerWater.log; the development binary to stderr.
+let logFile: FileHandle? = {
+    guard Bundle.main.bundleIdentifier != nil else { return nil }
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/CheckerWater.log")
+    if let a = try? FileManager.default.attributesOfItem(atPath: url.path), (a[.size] as? Int ?? 0) > 2_000_000 {
+        try? FileManager.default.removeItem(at: url)
+    }
+    if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+    let h = try? FileHandle(forWritingTo: url); h?.seekToEndOfFile(); return h
+}()
 func log(_ s: String) {
-    FileHandle.standardError.write(("\(Date()) " + s + "\n").data(using: .utf8)!)
+    let line = ("\(Date()) " + s + "\n").data(using: .utf8)!
+    if let f = logFile { f.write(line) } else { FileHandle.standardError.write(line) }
 }
 
 final class LogHandler: NSObject, WKScriptMessageHandler {
@@ -140,8 +157,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var styleItems: [NSMenuItem] = []
     var pointerTimer: Timer?
     var rebuildWork: DispatchWorkItem?
+    let liveItem = NSMenuItem(title: "Live Wallpaper", action: #selector(toggleLive), keyEquivalent: "")
+    let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    var petItems: [NSMenuItem] = []
+    var wallpaperTimer: Timer?
+    var pictureBaseline: [String: String] = [:]
+    var recentPickerApp = Date.distantPast
+    let defaults = UserDefaults.standard
+    var live: Bool {
+        get { defaults.object(forKey: "live") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "live") }
+    }
+    /// Set when this copy was started by the 1.x launch agent (it restarts the app if it simply exits).
+    let legacyLabel = "local.checker-water"
+    var fromLegacyAgent: Bool { ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == legacyLabel }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        migrateOldSettings()
+        retireLegacyAgent()
+        registerLoginOnce()
         if let saved = UserDefaults.standard.string(forKey: "pet"),
            let obj = try? JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any] { petState = obj }
         setUpMenu()
@@ -153,6 +187,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.walls.forEach { $0.updatePointer(p) }
         }
         RunLoop.main.add(pointerTimer!, forMode: .common)
+        watchDesktopPicture()
 
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(pause), name: NSWorkspace.screensDidSleepNotification, object: nil)
@@ -216,18 +251,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Checker Water droplet")
         let menu = NSMenu()
         menu.delegate = self
+        liveItem.target = self; menu.addItem(liveItem)
+        for (title, sel) in [("Use Still Checker Water Picture", #selector(useStill)),
+                             ("Choose Another Wallpaper…", #selector(openWallpaperSettings))] {
+            let m = NSMenuItem(title: title, action: sel, keyEquivalent: ""); m.target = self; menu.addItem(m)
+        }
+        menu.addItem(.separator())
         for i in [hungerItem, moodItem, messItem] { i.isEnabled = false; menu.addItem(i) }
         menu.addItem(.separator())
         for (title, sel, sym) in [("Feed", #selector(petFeed), "fork.knife"), ("Pet", #selector(petPet), "hand.raised.fill")] {
             let m = NSMenuItem(title: title, action: sel, keyEquivalent: "")
             m.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
-            m.target = self; menu.addItem(m)
+            m.target = self; menu.addItem(m); petItems.append(m)
         }
         cleanItem.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
         cleanItem.target = self; menu.addItem(cleanItem)
         let battle = NSMenuItem(title: "Battle!", action: #selector(petBattle), keyEquivalent: "")
         battle.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
-        battle.target = self; menu.addItem(battle)
+        battle.target = self; menu.addItem(battle); petItems.append(battle)
         menu.addItem(.separator())
         // Looks for the two characters; the keys match web/styles.js.
         for (title, kind, options) in [("Droplet Style", "droplet", [("ocean", "Ocean"), ("mint", "Mint"), ("berry", "Berry"), ("sunny", "Sunny")]),
@@ -240,6 +281,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             parent.submenu = sub; menu.addItem(parent)
         }
+        menu.addItem(.separator())
+        loginItem.target = self; menu.addItem(loginItem)
+        let un = NSMenuItem(title: "Uninstall Checker Water…", action: #selector(uninstall), keyEquivalent: "")
+        un.target = self; menu.addItem(un)
+        let q = NSMenuItem(title: "Quit Checker Water", action: #selector(quit), keyEquivalent: "q")
+        q.target = self; menu.addItem(q)
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
@@ -253,7 +300,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hungerItem.title = "Hunger: " + (hunger < 0.3 ? "Full" : hunger < 0.6 ? "Peckish" : hunger < 0.8 ? "Hungry" : "Starving")
         moodItem.title = "Mood: " + (happy > 0.7 ? "Happy" : happy > 0.45 ? "Content" : happy > 0.25 ? "Grumpy" : "Sad")
         messItem.title = poops == 0 ? "Plaza: clean" : "Plaza: \(poops) mess\(poops == 1 ? "" : "es")"
-        cleanItem.isEnabled = poops > 0
+        cleanItem.isEnabled = poops > 0 && live
+        liveItem.state = live ? .on : .off
+        petItems.forEach { $0.isEnabled = live }
+        loginItem.state = loginOn ? .on : .off
+        loginItem.isEnabled = Bundle.main.bundleIdentifier != nil
         let style = petState["style"] as? [String: String] ?? [:]
         for m in styleItems { if let p = m.representedObject as? [String] { m.state = (style[p[0]] ?? (p[0] == "droplet" ? "ocean" : "elf")) == p[1] ? .on : .off } }
     }
@@ -330,6 +381,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func rebuild() {
         walls.forEach { $0.close() }
+        walls = []
+        guard live else { log("live wallpaper off"); updateMenu(); return }
         walls = NSScreen.screens.enumerated().map { Wall(screen: $0.element, index: $0.offset, app: self) }
         // The droplet lives on the leftmost screen (with one screen, that screen).
         dropletAt = walls.indices.min { walls[$0].screen.frame.minX < walls[$1].screen.frame.minX } ?? 0
@@ -338,6 +391,116 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                    name: NSWindow.didChangeOcclusionStateNotification, object: w.window)
         }
         log("screens \(walls.count)")
+        pictureBaseline = currentPictures()
+        updateMenu()
+    }
+
+    // ---- Getting out of the way: the system wallpaper always stays reachable ----
+
+    /// The desktop picture each screen is set to in System Settings (hidden behind us while live).
+    func currentPictures() -> [String: String] {
+        var d: [String: String] = [:]
+        for s in NSScreen.screens { d[s.localizedName] = NSWorkspace.shared.desktopImageURL(for: s)?.path ?? "" }
+        return d
+    }
+    /// A changed desktop picture means the person chose another wallpaper: step aside so it shows.
+    /// Only changes made from the apps that set pictures count, so a rotating picture doesn't.
+    func watchDesktopPicture() {
+        let pickers: Set<String> = ["com.apple.systempreferences", "com.apple.finder", "com.apple.Photos",
+                                    "com.apple.Preview", "com.apple.Safari", "com.apple.wallpaper"]
+        wallpaperTimer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, pickers.contains(id) { self.recentPickerApp = Date() }
+            guard self.live, !self.walls.isEmpty else { return }
+            let now = self.currentPictures()
+            guard now != self.pictureBaseline else { return }
+            let byPerson = Date().timeIntervalSince(self.recentPickerApp) < 15
+            log("desktop picture changed (by person: \(byPerson))")
+            if byPerson { self.stepAside(tell: true) } else { self.pictureBaseline = now }
+        }
+        RunLoop.main.add(wallpaperTimer!, forMode: .common)
+    }
+    func stepAside(tell: Bool) {
+        live = false
+        rebuild()
+        guard tell else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Checker Water stepped aside"
+        a.informativeText = "You picked a new desktop picture, so the live wallpaper is off and your picture shows. To bring Checker Water back, click the droplet in the menu bar and turn on Live Wallpaper."
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Quit Checker Water")
+        if a.runModal() == .alertSecondButtonReturn { quit() }
+    }
+    @objc func toggleLive() { live.toggle(); rebuild() }
+    @objc func openWallpaperSettings() {
+        if live { live = false; rebuild() }
+        recentPickerApp = Date()
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension")!)
+    }
+    /// Sets the still Checker Water picture (it follows the time of day) as the normal desktop picture.
+    @objc func useStill() {
+        guard let src = Bundle.main.url(forResource: "Checker Water", withExtension: "heic") else { return }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Checker Water")
+        let dst = dir.appendingPathComponent("Checker Water.heic")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: dst)
+        do { try FileManager.default.copyItem(at: src, to: dst) } catch { log("still: \(error)"); return }
+        live = false
+        rebuild()
+        for s in NSScreen.screens { try? NSWorkspace.shared.setDesktopImageURL(dst, for: s, options: [:]) }
+        pictureBaseline = currentPictures()
+    }
+
+    // ---- Login item, quitting and uninstalling ----
+    var loginOn: Bool { SMAppService.mainApp.status == .enabled }
+    func registerLoginOnce() {
+        guard Bundle.main.bundleIdentifier != nil, !defaults.bool(forKey: "loginAsked") else { return }
+        defaults.set(true, forKey: "loginAsked")
+        do { try SMAppService.mainApp.register(); log("login item on") } catch { log("login item: \(error)") }
+    }
+    @objc func toggleLogin() {
+        do { if loginOn { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
+        catch { log("login item: \(error)") }
+        updateMenu()
+    }
+    func launchctl(_ args: [String]) {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/launchctl"); p.arguments = args
+        try? p.run(); p.waitUntilExit()
+    }
+    /// Version 1.x installed a launch agent that kept the wallpaper running. The app replaces it.
+    func retireLegacyAgent() {
+        guard Bundle.main.bundleIdentifier != nil else { return }   // the bare development binary may be that agent
+        let plist = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(legacyLabel).plist")
+        guard FileManager.default.fileExists(atPath: plist.path) else { return }
+        try? FileManager.default.removeItem(at: plist)
+        log("removed the old launch agent")
+        if !fromLegacyAgent { launchctl(["bootout", "gui/\(getuid())/\(legacyLabel)"]) }
+    }
+    func migrateOldSettings() {
+        guard defaults.string(forKey: "pet") == nil else { return }
+        for domain in ["local.checker-water", "CheckerWater"] {
+            if let pet = UserDefaults(suiteName: domain)?.string(forKey: "pet") { defaults.set(pet, forKey: "pet"); log("pet moved from \(domain)"); return }
+        }
+    }
+    @objc func quit() {
+        walls.forEach { $0.close() }
+        if fromLegacyAgent { launchctl(["bootout", "gui/\(getuid())/\(legacyLabel)"]) }   // or it would restart us
+        NSApp.terminate(nil)
+    }
+    @objc func uninstall() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Uninstall Checker Water?"
+        a.informativeText = "This stops the live wallpaper, removes it from your login items and moves the app to the Trash. Your normal desktop picture shows again."
+        a.addButton(withTitle: "Uninstall")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        try? SMAppService.mainApp.unregister()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        try? FileManager.default.removeItem(at: home.appendingPathComponent("Library/LaunchAgents/\(legacyLabel).plist"))
+        if Bundle.main.bundleIdentifier != nil { NSWorkspace.shared.recycle([Bundle.main.bundleURL]) { _, _ in self.quit() } }
+        else { quit() }
     }
 }
 
