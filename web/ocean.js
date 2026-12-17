@@ -3225,7 +3225,7 @@ async function main() {
     if (dn === 'dance') return botStart('dance');
     if (b.form.wings > 0.3) return botStart('cheer');
     const r = Math.random();
-    if (r < 0.06 && per !== 'night' && per !== 'dawn' && clock - bot.lastBattle > 240 && canPlay()) return startBattle();
+    // (Battles never start on their own: only the owner starts one, from the menu.)
     if (r < 0.13 && (per === 'morning' || per === 'day') && clock - bot.lastGame > 120 && canPlay()) return botStart('tag');
     if (r < 0.24 && clock - bot.lastPet > 50 && canInteract() && !sleeping && b.form.prickly < 0.4) return botStart('pet');
     if (r < 0.36) return botStart('patrol');

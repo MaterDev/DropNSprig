@@ -66,7 +66,7 @@ Drop changes into these, depending on how it feels. Some are sweet and some are 
 
 ## Battles
 
-Now and then Drop and Sprig have a friendly battle. You can also start one yourself:
+Drop and Sprig can have a friendly battle, but only when you start one:
 **menu bar droplet → Battle!**
 
 <p align="center"><img src="docs/battle.gif" width="480" alt="A short clip of a battle"></p>
