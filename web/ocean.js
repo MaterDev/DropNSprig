@@ -7,6 +7,16 @@ const q = new URLSearchParams(location.search);
 const SCENE = q.get('scene') || (window.WALLPAPER && window.WALLPAPER.scene) || 'ocean';
 if (SCENE !== 'ocean') return;
 const DEBUG = q.has('debug');
+// THE THEME, in two independent layers (?season= and ?holiday= override them for testing):
+// - season 'winter': the snowy look and winter play. Falling snow, snow lying on the grass, icebergs, and the
+//   snowman, belly-sliding and catching snowflakes. (Still winter-only and not yet switched: the snowy island
+//   pines, frost on the glass in the morning, and the droplet freezing over the day.)
+// - holiday 'christmas': the decorations, all tied to this one switch. The tree with its lights, baubles,
+//   presents and candy-cane fence (and its room on the plaza), the candy canes in the sea, and peppermint
+//   treats (Sprig picks them from the tree). Without it, the tree's spot is free and treats are plain gumdrops.
+// Winter can be decorated for something other than Christmas, so the two never imply each other.
+const THEME = { season: q.get('season') || 'winter', holiday: q.has('holiday') ? q.get('holiday') : 'christmas' };
+const WINTER = THEME.season === 'winter', CHRISTMAS = THEME.holiday === 'christmas';
 const hudEl = document.querySelector('[data-testid="checker-water-hud"]');
 if (DEBUG) hudEl.style.display = 'block';
 function log(m) { try { window.webkit.messageHandlers.log.postMessage(String(m)); } catch { console.log(m); } }
@@ -19,7 +29,7 @@ const MODEL = (window.MODELS || {})[q.get('model') || (window.WALLPAPER && windo
 // Patches of snow lying on the grass of the plaza: centre x, z and radius. The shader draws them with
 // ragged edges; grass tufts are not planted inside them.
 const SNOW_PATCHES = (() => { const r = mulberry32(31), out = [];
-  for (let k = 0; k < 11; k++) out.push([(r() * 2 - 1) * 5.6, (r() * 2 - 1) * 5.6, 0.7 + r() * 1.3]);
+  for (let k = 0; k < (WINTER ? 11 : 0); k++) out.push([(r() * 2 - 1) * 5.6, (r() * 2 - 1) * 5.6, 0.7 + r() * 1.3]);
   return out; })();
 // The two characters' looks (styles.js); the chosen keys persist with the pet's state.
 const STYLE = { d: 'ocean', h: 'elf',
@@ -46,9 +56,6 @@ const CFG = {
                [14, -150, 12, 2.0], [84, -170, 11, 0.9], [-28, -195, 15, 2.9], [60, -225, 17, 1.6], [-100, -235, 14, 0.7]],
   island: [-20, -330, 75, 11, 40],
   snowFlakes: 6000,      // falling snow (Christmas)
-  // The season's theme. Winter-only play (the snowman, belly-sliding, catching snowflakes) is offered only
-  // while this is 'winter': when the scenery changes for another season or event, those turn off with it.
-  season: 'winter',
   icebergs: [[-38, -60, 4, 0.3], [34, -80, 6, 1.4], [40, -32, 2.5, 2.2], [-75, -140, 9, 0.9], [100, -190, 12, 2.8], [-20, -26, 1.6, 1.9]],   // x, z, size, yaw
   renderScale: null,     // 3D resolution relative to the screen; null = automatic (0.6 on Retina)
   targetFps: 60,         // the screen with the droplet
@@ -330,7 +337,7 @@ fn checker(p : vec2f, dx : vec2f, dy : vec2f) -> f32 {
   let i = 2.0 * (abs(fract((p - 0.5 * w) * 0.5) - 0.5) - abs(fract((p + 0.5 * w) * 0.5) - 0.5)) / w;
   return 0.5 - 0.5 * i.x * i.y;
 }
-const SNOWP = array<vec3f, ${SNOW_PATCHES.length}>(${SNOW_PATCHES.map(([x, z, r]) => `vec3f(${x.toFixed(3)}, ${z.toFixed(3)}, ${r.toFixed(3)})`).join(', ')});
+const SNOWP = array<vec3f, ${Math.max(1, SNOW_PATCHES.length)}>(${(SNOW_PATCHES.length ? SNOW_PATCHES : [[0, 0, 0.0001]]).map(([x, z, r]) => `vec3f(${x.toFixed(3)}, ${z.toFixed(3)}, ${r.toFixed(3)})`).join(', ')});
 fn snowAt(p : vec2f) -> f32 {
   var s = 0.0;
   for (var k = 0; k < ${SNOW_PATCHES.length}; k++) {
@@ -1073,7 +1080,7 @@ function foodMesh() {
     return [[x, y * fl, z], norm([x, y / (fl * fl), z]), i / U * 8]; };
   for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) {
     const a = P(i, j), b2 = P(i + 1, j), c = P(i + 1, j + 1), d = P(i, j + 1);
-    for (const q of [a, b2, c, a, c, d]) out.push(...q[0], ...q[1], 1, 1, 1, q[2], 0);
+    for (const q of [a, b2, c, a, c, d]) out.push(...q[0], ...q[1], ...(CHRISTMAS ? [1, 1, 1, q[2], 0] : [0.95, 0.42, 0.58, -1, 0]));   // peppermint, or a gumdrop
   }
   return new Float32Array(out);
 }
@@ -1535,11 +1542,14 @@ function stationMesh(st) {
   return new Float32Array(k.out);
 }
 // Where the tree stands on the plaza, and its fence's radius: nothing goes inside.
-const TREE = { x: -0.6, z: -4.6, fence: 1.6 };
+const TREE = { x: -0.6, z: -4.6, fence: 1.6, on: CHRISTMAS };   // the Christmas tree's spot (empty without Christmas)
 // The droplet's toy box: a chest on the left of the plaza, its front turned toward the camera.
 const TOYBOX = { x: -4.7, z: 0.9, r: 0.62, yaw: 0.75 };
-const outsideTree = (x, z, m = 0) => Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
+// The tree's fence as an obstacle list (empty when there is no tree), grown by m.
+const treeOb = (m) => TREE.on ? [{ x: TREE.x, z: TREE.z, r: TREE.fence + m }] : [];
+const outsideTree = (x, z, m = 0) => !TREE.on || Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
 function pushOutOfTree(x, z, m) {
+  if (!TREE.on) return [x, z];
   const dx = x - TREE.x, dz = z - TREE.z, d = Math.hypot(dx, dz), R = TREE.fence + m;
   if (d >= R) return [x, z];
   const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0;
@@ -1550,7 +1560,7 @@ function propsMesh() {
   const push = (p, n, c, st) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], st[0], st[1]);
   const quad = (a, b, c2, d) => { for (const v of [a, b, c2, a, c2, d]) push(...v); };
   // ---- Candy canes: a tube swept along a J (a straight shaft and a hook over the top) ----
-  for (const [x0, z0, H0, yaw] of CFG.candyCanes) {
+  for (const [x0, z0, H0, yaw] of CHRISTMAS ? CFG.candyCanes : []) {
     const H = H0 * 1.45;
     const r = H * 0.045, R = H * 0.16, pitch = r * 7;
     const path = [];   // [x, y, nx, ny] in the cane's plane; the binormal is +z
@@ -2055,7 +2065,6 @@ async function main() {
 
   // ---------------- the droplet: physics and an animation library
   const P = CFG.plaza, SZ = CFG.blobSize, G = 18;
-  const WINTER = CFG.season === 'winter';   // winter-only play is on (see CFG.season)
   const onPlaza = (x, z, m = 0) => Math.abs(x) < P - m && Math.abs(z) < P - m;
   const groundAt = (x, z, t) => onPlaza(x, z, 0.15) ? CFG.plazaTop : waveHeight(x, z, t) - 0.42 * SZ;
   const hosted = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.droplet);
@@ -2161,7 +2170,7 @@ async function main() {
   function addPoop(x, z) {
     if (pet.poops.length >= 6) return;
     // Never where it would be hidden or out of reach: not in the nest, under the tree, the station or the toy box, nor off the edge.
-    [x, z] = settle(x, z, [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.35 }, { x: NEST.x, z: NEST.z, r: NEST.r + 0.3 }, { x: STATION.x, z: STATION.z, r: STATION.r + 0.3 },
+    [x, z] = settle(x, z, [...treeOb(0.35), { x: NEST.x, z: NEST.z, r: NEST.r + 0.3 }, { x: STATION.x, z: STATION.z, r: STATION.r + 0.3 },
       { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + 0.3 }], P - 0.9);
     pet.poops.push({ x, z, t0: clock, clean: -1, s: rnd(0.85, 1.15), yaw: rnd(0, 6.28) });
   }
@@ -3051,11 +3060,13 @@ async function main() {
         if (a.t - a.t1 > 1.6 && p.clean < 0) { p.clean = clock; pet.happy = clamp(pet.happy + 0.05, 0, 1); savePet(); beep(1);
           if (canInteract() && !asleep() && b.act && ['idle', 'wander', 'lookAround', 'mope'].includes(b.act.name)) startAct('relieved'); }
         return a.t - a.t1 > 2.1; } },
-    feed: { start(a) { a.phase = 0; const d = Math.hypot(bot.x - TREE.x, bot.z - TREE.z) || 1;
-        a.pick = [TREE.x + (bot.x - TREE.x) / d * (TREE.fence + 0.5), TREE.z + (bot.z - TREE.z) / d * (TREE.fence + 0.5)]; },
+    feed: { start(a) { a.phase = 0;   // it fetches a treat: a peppermint off the tree at Christmas, otherwise one from the toy box
+        a.src = TREE.on ? [TREE.x, TREE.z, TREE.fence + 0.5] : [TOYBOX.x, TOYBOX.z, TOYBOX.r + 0.55];
+        const [sx, sz, sr] = a.src, d = Math.hypot(bot.x - sx, bot.z - sz) || 1;
+        a.pick = [sx + (bot.x - sx) / d * sr, sz + (bot.z - sz) / d * sr]; },
       update(a) {
-        if (a.phase === 0) { bot.look = [TREE.x, TREE.z]; if (botGo(...a.pick, 2.4)) { a.phase = 1; a.t1 = a.t; } return a.t > 15; }
-        if (a.phase === 1) { bot.look = [TREE.x, TREE.z]; bot.bow = 0.45; for (const m of bot.arms) m.pT = 1.0;
+        if (a.phase === 0) { bot.look = [a.src[0], a.src[1]]; if (botGo(...a.pick, 2.4)) { a.phase = 1; a.t1 = a.t; } return a.t > 15; }
+        if (a.phase === 1) { bot.look = [a.src[0], a.src[1]]; bot.bow = 0.45; for (const m of bot.arms) m.pT = 1.0;
           if (a.t - a.t1 > 0.8) { bot.carry = 'mint'; beep(1); a.phase = 2; bot.bow = 0; } return false; }
         for (const m of bot.arms) { m.pT = 1.25; m.rT = 0.02; }
         if (a.phase === 2) {
@@ -3364,7 +3375,7 @@ async function main() {
   // stand. New scenery goes in those lists, never only in the mesh, or things land where no one can reach them.
   // Round obstacles, each radius already grown by the mover's own footprint.
   function dropObs() {
-    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.72 }, { x: STATION.x, z: STATION.z, r: STATION.r + D_RAD }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + D_RAD }];
+    const o = [...treeOb(0.72), { x: STATION.x, z: STATION.z, r: STATION.r + D_RAD }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + D_RAD }];
     if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + D_RAD });
     if (tower.n > 0 && !(b.act && (b.act.name === 'buildTower' || (b.act.name === 'prank' && b.act.target === 'tower')))) o.push({ x: tower.x, z: tower.z, r: 0.22 + D_RAD });
     return o;
@@ -3387,7 +3398,7 @@ async function main() {
     return o;
   }
   function botObs() {
-    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.42 }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + B_RAD }];
+    const o = [...treeOb(0.42), { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + B_RAD }];
     if (!bot.close) o.push({ x: NEST.x, z: NEST.z, r: NEST.r + 0.3 });
     if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + B_RAD });
     if (tower.n > 0) o.push({ x: tower.x, z: tower.z, r: 0.22 + B_RAD });
@@ -3456,7 +3467,7 @@ async function main() {
   }
   // Fly toward a point: a spring with a speed limit, so it speeds up, slows down and tilts like a real one.
   function droneFly(gx, gy, gz, dt, vmax = 3) {
-    if (Math.hypot(gx - drone.x, gz - drone.z) > 0.4) [gx, gz] = navStep(drone.x, drone.z, gx, gz, [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.75 }], 99, drone.nav);
+    if (Math.hypot(gx - drone.x, gz - drone.z) > 0.4) [gx, gz] = navStep(drone.x, drone.z, gx, gz, treeOb(0.75), 99, drone.nav);
     const kp = 3.2, kd = 3.0;
     let ax = kp * (gx - drone.x) - kd * drone.vx, ay = kp * (gy - drone.y) - kd * drone.vy, az = kp * (gz - drone.z) - kd * drone.vz;
     const al = Math.hypot(ax, ay, az), amax = 5; if (al > amax) { ax *= amax / al; ay *= amax / al; az *= amax / al; }
@@ -3664,7 +3675,7 @@ async function main() {
     ortho(t.R);
   }
   function toyObs(t) {
-    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + t.r }, { x: NEST.x, z: NEST.z, r: NEST.r * 0.9 + t.r }, { x: STATION.x, z: STATION.z, r: STATION.r * 0.85 + t.r }];
+    const o = [...treeOb(t.r), { x: NEST.x, z: NEST.z, r: NEST.r * 0.9 + t.r }, { x: STATION.x, z: STATION.z, r: STATION.r * 0.85 + t.r }];
     if (!t.intoBox && !t.fromBox && !t.flyTo) o.push({ x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + t.r });
     if (snowman && snowman.balls.length) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + t.r });
     return o;
@@ -4861,10 +4872,10 @@ async function main() {
     CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));
     device.queue.writeBuffer(iceInstBuf, 0, iceInst);
     sp.setPipeline(propPipe); sp.setVertexBuffer(0, propV); sp.draw(propM.length / 11);
-    sp.setPipeline(icePipe); sp.setVertexBuffer(0, iceV); sp.setVertexBuffer(1, iceInstBuf); sp.draw(iceM.length / 6, CFG.icebergs.length);
+    sp.setPipeline(icePipe); sp.setVertexBuffer(0, iceV); sp.setVertexBuffer(1, iceInstBuf); if (WINTER) sp.draw(iceM.length / 6, CFG.icebergs.length);
     sp.setPipeline(oceanPipe); sp.setIndexBuffer(oceanI, 'uint32'); sp.drawIndexed(oi.length);
     if (b.present) {   // the pet's things
-      sp.setPipeline(petPipe); sp.setVertexBuffer(0, treeV); sp.setVertexBuffer(1, treeIB); sp.draw(treeM.length / 11, 1);
+      sp.setPipeline(petPipe); if (TREE.on) { sp.setVertexBuffer(0, treeV); sp.setVertexBuffer(1, treeIB); sp.draw(treeM.length / 11, 1); }
       sp.setVertexBuffer(0, nestV); sp.setVertexBuffer(1, nestIB); sp.draw(nestM.length / 11, 1);
       let n = 0;
       for (const p of pet.poops) { if (n >= MAXP) break; const k = p.clean >= 0 ? Math.max(0, 1 - (clock - p.clean) / 0.45) : Math.min(1, (clock - p.t0) / 0.35);
@@ -4886,7 +4897,7 @@ async function main() {
         });
       }
     }
-    if (!window.__still) { sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes); }   // the still picture has no falling snow
+    if (WINTER && !window.__still) { sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes); }   // the still picture has no falling snow
     {
       let n = 0;
       if (b.present) for (const f of pet.fx) { if (n >= MAXFX) break; const age = clock - f.t0, life = age / f.dur, solid = f.kind === 9 || f.kind === 10;
