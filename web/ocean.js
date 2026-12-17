@@ -412,7 +412,11 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
     // Prickly: thorns over all but the very bottom, set in staggered rows.
     let u = a / 6.2832 * 8.0; let v = h * 5.0 + 0.5 * floor(u);
     let cell = vec2f(fract(u), fract(v)) - 0.5;
-    let thorn = pow(max(1e-5, 1.0 - length(cell) * 2.6), 2.2) * smoothstep(0.12, 0.3, h);
+    var thorn = pow(max(1e-5, 1.0 - length(cell) * 2.6), 2.2) * smoothstep(0.12, 0.3, h);
+    // ...but not across its face: a smooth patch round the eyes and mouth, so they are not bent over thorns.
+    let faceU = 1.0 - smoothstep(S.faceB.x + 0.2, S.faceB.x + 0.55, abs(a));
+    let faceV = smoothstep(S.face.w - 0.2 * H, S.face.w - 0.08 * H, p.y) * (1.0 - smoothstep(S.face.z + 0.1 * H, S.face.z + 0.22 * H, p.y));
+    thorn *= 1.0 - faceU * faceV;
     r += sh.x * 0.3 * R * thorn;
     p.x = sin(a) * r; p.z = cos(a) * r;
   }
