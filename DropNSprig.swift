@@ -225,6 +225,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if i == dropletAt, let data = try? JSONSerialization.data(withJSONObject: petState),
                let json = String(data: data, encoding: .utf8), !petState.isEmpty {
                 walls[i].js("window.petRestore && window.petRestore(\(json))")
+            } else if i == dropletAt, petState.isEmpty {
+                walls[i].js("window.petFresh && window.petFresh()")   // a new owner: a random home form
             }
             sendPower(to: walls[i])
         } else if let pet = body["pet"] as? [String: Any], i == dropletAt {

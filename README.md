@@ -1,79 +1,140 @@
 # DropNSprig
 
-**A live 3D wallpaper for macOS: Drop, a little jelly droplet, and Sprig, its robot-elf friend.**
-
-A checker plaza floats on a calm sea, with snow, a decorated tree, candy canes and icebergs. The
-droplet hops about, plays, naps, gets hungry, battles its robot-elf friend Sprig, splits into copies
-of itself, and changes into a dozen forms, some sweet and some a little wicked. The light follows
-your Mac's clock, from a pastel morning to an eerie night.
+**A free live wallpaper for Mac. A little jelly droplet and its robot-elf buddy Sprig live on a snowy
+plaza at sea, right on your desktop.**
 
 <p align="center"><img src="docs/teaser.gif" width="480" alt="The droplet changing forms on the plaza"></p>
 
-▶ **[Watch every transformation (64 s video)](https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig-every-form.mp4)**
-
-| Day | Night |
-|---|---|
-| ![Day](docs/day.jpg) | ![Night](docs/night.jpg) |
+<p align="center">
+▶ <b><a href="https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig-every-form.mp4">Every transformation</a></b> (64 s video)
+&nbsp;·&nbsp;
+▶ <b><a href="https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig-battle.mp4">A whole battle</a></b> (69 s video)
+</p>
 
 ## Install
 
-DropNSprig needs **macOS 26 (Tahoe) or later** on Apple silicon or Intel. It's free.
+You need **macOS 26 (Tahoe) or newer**. It works on any Mac that runs it.
 
-### Download (recommended)
+| | |
+|---|---|
+| **1** | Download **[DropNSprig.dmg](https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig.dmg)**. |
+| **2** | Open it and drag **DropNSprig** onto **Applications**. |
+| **3** | Open DropNSprig. macOS says it can't check the app (it's a hobby app, so it has no paid Apple signature). Click **Done**. |
+| **4** | Go to **System Settings → Privacy & Security**, scroll down to *"DropNSprig was blocked"*, and click **Open Anyway**. Confirm with your password. |
 
-1. Download **[DropNSprig.dmg](https://github.com/jclarkfolklore/DropNSprig/releases/latest/download/DropNSprig.dmg)**
-   from the [latest release](https://github.com/jclarkfolklore/DropNSprig/releases/latest).
-2. Open it and drag **DropNSprig** onto **Applications**.
-3. Open DropNSprig from Applications. It's a hobby app without an Apple developer signature, so
-   the first time, macOS says it can't check it:
-   - Click **Done**.
-   - Open **System Settings → Privacy & Security**, scroll down to *"DropNSprig was blocked"*
-     and click **Open Anyway**.
-   - Click **Open Anyway** again and enter your password.
+That's it. You only do step 4 once, and it starts by itself when you log in.
 
-   You only do this once. After that it opens normally, and it starts by itself when you log in.
-
-### Or in Terminal (one line, no security prompt)
+**Comfortable with Terminal?** Paste this instead. It skips the security steps:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jclarkfolklore/DropNSprig/main/install.sh | zsh
 ```
 
-This downloads the latest release, puts it in Applications and opens it.
+Every new install gets **its own colours** for Drop and Sprig, and **its own favourite form**, so
+yours won't look quite like anyone else's.
 
-## Using it
+## Meet them
 
-Everything lives under the **droplet in the menu bar**:
+<p align="center"><img src="docs/meet.jpg" width="560" alt="Sprig and Drop side by side"></p>
+
+| | |
+|---|---|
+| **Drop** | A wobbly jelly droplet. It gets hungry, sleepy and playful, and it changes forms with its mood. |
+| **Sprig** | A small robot elf. It looks after Drop, plays with it, and recharges at its station when its battery runs low. |
+
+## Things they do
+
+You don't have to do anything: they live their own little day. Here's some of what you'll catch.
+
+| | | | |
+|:-:|:-:|:-:|:-:|
+| <img src="docs/do/dance.jpg" width="180"><br>**Dance** | <img src="docs/do/fly.jpg" width="180"><br>**Fly** | <img src="docs/do/snowman.jpg" width="180"><br>**Build a snowman** | <img src="docs/do/snow.jpg" width="180"><br>**Catch snowflakes** |
+| <img src="docs/do/split.jpg" width="180"><br>**Split into tiny copies** | <img src="docs/do/battle.jpg" width="180"><br>**Battle Sprig** | <img src="docs/do/stargaze.jpg" width="180"><br>**Stargaze** | <img src="docs/do/nap.jpg" width="180"><br>**Sleep in its nest** |
+
+They also kick a ball around, blow bubbles, stack blocks, spin tops, belly-slide on the snow, play
+tag and pull pranks on each other.
+
+## Forms
+
+Drop changes into these, depending on how it feels. Some are sweet and some are a bit wicked.
+
+| | | | | |
+|:-:|:-:|:-:|:-:|:-:|
+| <img src="docs/forms/wings.jpg" width="140"><br>**Wings** | <img src="docs/forms/halo.jpg" width="140"><br>**Halo** | <img src="docs/forms/frost.jpg" width="140"><br>**Frost** | <img src="docs/forms/glow.jpg" width="140"><br>**Glow** | <img src="docs/forms/sugar.jpg" width="140"><br>**Sugar** |
+| <img src="docs/forms/rainbow.jpg" width="140"><br>**Rainbow** | <img src="docs/forms/star.jpg" width="140"><br>**Star** | <img src="docs/forms/cube.jpg" width="140"><br>**Cube** | <img src="docs/forms/ghost.jpg" width="140"><br>**Ghost** | <img src="docs/forms/prickly.jpg" width="140"><br>**Prickly** |
+| <img src="docs/forms/imp.jpg" width="140"><br>**Imp** | <img src="docs/forms/devil.jpg" width="140"><br>**Devil** | <img src="docs/forms/stormy.jpg" width="140"><br>**Stormy** | <img src="docs/forms/sick.jpg" width="140"><br>**Sick** | <img src="docs/forms/sleepy.jpg" width="140"><br>**Sleepy** |
+
+## Battles
+
+Now and then Drop and Sprig have a friendly battle. You can also start one yourself:
+**menu bar droplet → Battle!**
+
+<p align="center"><img src="docs/battle.gif" width="480" alt="A short clip of a battle"></p>
+
+| | | |
+|:-:|---|---|
+| <img src="docs/battle/vs.jpg" width="260"> | **1. The battle starts** | Both start with **30 HP** (the bars at the top). If Drop has split into copies, they all come back together first. |
+| <img src="docs/battle/candy.jpg" width="260"> | **2. They take turns** | Each turn, one of them uses a move. A move can **miss**, land a **critical hit** (×1.5) or be **super effective** (×1.3). |
+| <img src="docs/battle/charm.jpg" width="260"> | **3. Tricks** | Some moves don't hurt but do something else, like charming the other into blushing. |
+| <img src="docs/battle/cantmove.jpg" width="260"> | **4. Skipped turns** | A charmed or frozen fighter **loses its next turn**. |
+| <img src="docs/battle/ko.jpg" width="260"> | **5. Knockout** | The first one down to **0 HP** loses. |
+| <img src="docs/battle/makeup.jpg" width="260"> | **6. Friends again** | It's all in fun. They make up straight after. |
+
+**Their moves**
+
+| Drop | What it does | Sprig | What it does |
+|---|---|---|---|
+| Splash Tackle | Jumps at Sprig. Rarely misses. | Zap Spark | A little lightning bolt. |
+| Bubble Barrage | A stream of bubbles. | Snowball Toss | Lobs a snowball. |
+| Frost Breath | Light damage. May **freeze** Sprig for a turn. | Jingle Shield | No damage. Sprig heals a bit, and the next hit on it is **halved**. |
+| Cute Charm | No damage. Sprig **blushes and skips a turn**. Misses often. | Spin Sweep | Spins into Drop. |
+| Tidal Wave | The big one. Hits hard, but can miss. | Candy Cannon | The big one. Fires a candy cane. |
+
+## Day and night
+
+The light follows your Mac's clock.
+
+| Morning | Day | Evening | Night |
+|:-:|:-:|:-:|:-:|
+| <img src="docs/time/morning.jpg" width="200"> | <img src="docs/time/day.jpg" width="200"> | <img src="docs/time/evening.jpg" width="200"> | <img src="docs/time/night.jpg" width="200"> |
+
+## The menu
+
+Everything is under the **droplet in your menu bar**.
 
 | Menu item | What it does |
 |---|---|
-| **Live Wallpaper** | Turns the live wallpaper on or off. Off, your normal desktop picture shows. |
-| **Use Still DropNSprig Picture** | Sets an ordinary desktop picture of the plaza that follows the time of day, and turns the live one off. |
-| **Choose Another Wallpaper…** | Turns the live one off and opens Wallpaper settings so you can pick anything else. |
-| **Feed, Pet, Clean Up, Battle!** | Look after the droplet. Click the bare desktop to send it somewhere. |
-| **Droplet Style, Helper Style** | Recolour Drop and Sprig. Every new install starts them in random colours. |
+| **Feed, Pet, Clean Up, Battle!** | Look after Drop. You can also click the empty desktop to send it somewhere. |
+| **Droplet Style, Helper Style** | Change Drop's and Sprig's colours. |
+| **Live Wallpaper** | Turn the live wallpaper on or off. |
+| **Use Still DropNSprig Picture** | A normal (not moving) desktop picture of the plaza that still changes with the time of day. |
+| **Choose Another Wallpaper…** | Turns DropNSprig off and opens Wallpaper settings. |
 | **Open at Login** | Start with your Mac, or not. |
 | **Uninstall DropNSprig…** | Removes it completely. |
 | **Quit DropNSprig** | Stops it until you open it again. |
 
-**Switching back to a normal wallpaper.** Just pick one in **System Settings → Wallpaper** as
-usual. DropNSprig notices and steps aside, so your picture shows. Turn it back on any time with
-**Live Wallpaper**.
+## Going back to a normal wallpaper
 
-**Why it isn't in the Wallpaper list.** macOS gives apps no public way to add a live wallpaper to
-System Settings → Wallpaper, so DropNSprig runs from the menu bar instead. The still DropNSprig
-picture does appear there, under Your Photos, once you've used it.
+Pick any wallpaper in **System Settings → Wallpaper**, as usual. DropNSprig notices and steps aside.
+Turn it back on any time with **Live Wallpaper** in its menu.
 
-**Uninstalling.** Choose **Uninstall DropNSprig…** in the menu, or drag the app to the Trash,
-or run `./uninstall.sh` from this repo.
+You won't find DropNSprig in the Wallpaper list itself: macOS doesn't let apps add live wallpapers
+there, so it lives in the menu bar instead. (The still picture does show up there, under *Your
+Photos*, once you've used it.)
 
-**Power.** It pauses on covered or sleeping screens and while the Mac is locked, draws less on
-screens without the droplet, and halves its work in Low Power Mode or when the Mac runs hot. Its log
-is `~/Library/Logs/DropNSprig.log`.
+## Uninstall
 
-## Every form
+Menu bar droplet → **Uninstall DropNSprig…**. Or drag the app to the Trash.
 
-![Every form, by day, by night and mid-hop](docs/forms-matrix.jpg)
+<details>
+<summary><b>For the curious: how it works, and building it yourself</b></summary>
+
+**Battery and power.** It pauses on covered or sleeping screens and while the Mac is locked, draws
+less on screens without the droplet, and does half the work in Low Power Mode or when the Mac runs
+hot. Its log is `~/Library/Logs/DropNSprig.log`.
+
+**Removing it from Terminal.** `./uninstall.sh` in this repo removes the app, its login item and
+its settings.
 
 ## The world
 
@@ -272,3 +333,5 @@ also sets its position and size.
 
 `./package.sh 2.0` builds `dist/DropNSprig.app` (universal, ad-hoc signed), `dist/DropNSprig.dmg`
 and `dist/DropNSprig.zip`, which is what `install.sh` downloads from the release.
+
+</details>

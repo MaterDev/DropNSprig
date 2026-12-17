@@ -732,8 +732,8 @@ struct VO { @builtin(position) pos : vec4f, @location(0) q : vec2f, @location(1)
   if (i.ka.x < 0.5) {
     a = clamp(0.5 - f / e * 0.5, 0.0, 1.0);
     let rim = clamp(0.5 - (f + 0.12) / e * 0.5, 0.0, 1.0);
-    col = mix(vec3f(1.0), vec3f(1.0, 0.32, 0.5), rim);
-    col += vec3f(0.4) * smoothstep(0.5, 0.0, length(p - vec2f(-0.45, 0.45)));
+    col = mix(vec3f(1.0, 0.5, 0.66), vec3f(0.9, 0.2, 0.4), rim);   // pink all through, darker at the edge
+    col += vec3f(0.45) * smoothstep(0.22, 0.0, length(p - vec2f(-0.4, 0.42)));   // and a small shine
   } else if (i.ka.x > 11.5) {  // a music note (the helper's beeps)
     let q = i.q;
     let head = length((q - vec2f(-0.25, -0.5)) * vec2f(1.0, 1.4)) - 0.3;
@@ -2113,7 +2113,7 @@ async function main() {
     }
     // The invisible fence (and the obstacles): whatever pushed it, it ends up on the plaza and outside them.
     if (!b.allowWater && !b.carried) {
-      const [nx, nz] = settle(b.x, b.z, dropObs(), BOUND_D);
+      const [nx, nz] = settle(b.x, b.z, [...dropObs(), ...sleepers(D_RAD * b.scale)], BOUND_D);
       if (nx !== b.x || nz !== b.z) {
         const ex = nx - b.x, ez = nz - b.z, el = Math.hypot(ex, ez) || 1, vn = (b.vx * ex + b.vz * ez) / el;
         if (vn < 0) { b.vx -= vn * ex / el; b.vz -= vn * ez / el; }   // the push stops motion into the fence, not along it
@@ -2177,7 +2177,7 @@ async function main() {
     if (clock > pet.saveAt) { pet.saveAt = clock + 15; savePet(); }
   }
   function savePet() {
-    post({ pet: { hunger: pet.hunger, happy: pet.happy, health: pet.health, energy: pet.energy, born: pet.born, style: { droplet: STYLE.d, helper: STYLE.h }, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, aff: pet.aff, savedAt: Date.now() } });
+    post({ pet: { hunger: pet.hunger, happy: pet.happy, health: pet.health, energy: pet.energy, born: pet.born, style: { droplet: STYLE.d, helper: STYLE.h }, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, aff: pet.aff, home: pet.home, savedAt: Date.now() } });
   }
   window.petRestore = (s) => {
     if (!s) return;
@@ -2190,6 +2190,7 @@ async function main() {
     pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(...pushOutOfTree(x, z, 0.5)));   // older saves may sit where the tree now stands
     pet.nextPoop = s.nextPoop || 0;
     if (s.aff) for (const k in pet.aff) pet.aff[k] = clamp(+s.aff[k] || 0, 0, 1);
+    if (MANI.includes(s.home)) pet.home = s.home;
     if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
     savePet();
   };
@@ -2204,7 +2205,7 @@ async function main() {
     b.expr = 3; b.mouthT = 1; b.yawT = Math.atan2(x - b.x, z - b.z);
     setTimeout(() => { if (!battle.on) startAct('eat'); }, 500);
   };
-  window.petPet = () => { if (b.present && !battle.on) startAct('petted'); };
+  window.petPet = () => { if (!b.present || battle.on || (b.act && b.act.name === 'petted')) return; startAct(asleep() ? 'wakeUp' : 'petted'); };
   // The saver's routine: every so often it is fed, petted, or poops and is cleaned up after.
   let autoAt = 8, cleanAt = 0;
   function saverTick() {
@@ -2402,6 +2403,7 @@ async function main() {
     // Sleep: walk to the nest, settle facing you, and sleep 30 s to 2 min.
     nap: { start(a) { a.dur = rnd(30, 120); a.phase = 0; a.wait = 0; b.expr = 0; },
       update(a, dt) {
+        if (dropCount() > 1) return true;   // no naps while split
         if (a.phase === 0) {
           if (b.air || b.crouch > 0) return false;
           if (Math.hypot(NEST.x - b.x, NEST.z - b.z) < 0.2) { a.phase = 1; a.t0 = a.t; a.zAt = a.t + 2; b.expr = 2; b.mouthT = 0.2; return false; }
@@ -2468,7 +2470,7 @@ async function main() {
     petted: { start(a) { b.yawT = faceCamera(); b.expr = 1; b.mouthT = 1; a.next = 0; pet.happy = clamp(pet.happy + 0.2, 0, 1); savePet(); },
       update(a) {
         b.syT = 1 + 0.09 * Math.sin(a.t * 9); b.leanZ = 0.08 * Math.sin(a.t * 4.5);
-        if (a.t > a.next && a.t < 1.8) { a.next = a.t + 0.22; addFx(0, b.x, b.y + SZ * 1.1, b.z, 1, 0.35, 0.17, 1.4, 1.5); }
+        if (a.t > a.next && a.t < 1.3) { a.next = a.t + 0.32; addFx(0, b.x + rnd(-0.3, 0.3) * b.scale, b.y + SZ * 1.1 * b.scale, b.z + rnd(-0.2, 0.2) * b.scale, 1, 0.12, 0.13 * (0.6 + 0.4 * b.scale), 1.0, 1.4); }
         if (a.t > 2.4) { b.leanZ = 0; b.syT = 1; return true; } return false; } },
     poop: { start(a) { b.expr = 5; b.mouthT = 0.2; b.yawT = faceCamera(); a.done = false; },
       update(a) {
@@ -2621,7 +2623,14 @@ async function main() {
   const AFF_TINT = { halo: [1.0, 0.97, 0.86], frost: [0.74, 0.92, 1.0], glow: [1.0, 0.9, 0.62], sugar: [1.0, 0.72, 0.86], rainbow: [0.84, 0.76, 1.0], wings: [1.0, 0.95, 0.8],
     imp: [0.8, 0.66, 0.95], prickly: [0.78, 0.92, 0.7], stormy: [0.78, 0.82, 0.9], ghost: [0.96, 0.97, 1.0], cube: [0.75, 1.0, 0.85], star: [1.0, 0.94, 0.7] };
   pet.aff = { ...emptyF(), wings: 0 };
+  // Each droplet has a home form, picked at random when it is new: it starts in it, leans toward it, and is tinted by it.
+  pet.home = null;
+  window.petFresh = () => {
+    pet.home = MANI[Math.floor(Math.random() * MANI.length)]; pet.aff[pet.home] = 0.7; log('home form: ' + pet.home);
+    pet.homeAt = clock + 2.5;
+  };
   function affTick(dt) {
+    if (pet.home && pet.aff[pet.home] < 0.35) pet.aff[pet.home] = 0.35;   // it never quite leaves home
     const k = b.act && AFF_FROM[b.act.name];
     if (k) pet.aff[k] = Math.min(1, pet.aff[k] + dt / 900);   // about 15 minutes of something to be fully that
     if (pet.happy > 0.88) pet.aff.wings = Math.min(1, pet.aff.wings + dt / 3600);
@@ -2664,6 +2673,7 @@ async function main() {
     for (const k of MANI) F[k] += ((b.mani === k ? 1 : 0) - F[k]) * ease1(b.mani === k ? 1.8 : 1.2, dt);
     if (b.prevHunger != null && pet.hunger < b.prevHunger - 0.08) b.sugarAt = clock; b.prevHunger = pet.hunger;   // a treat just went down
     if (b.mani && (clock > b.maniUntil || battle.on || F.devil > 0.4 || F.sick > 0.4)) b.mani = null;
+    if (pet.homeAt && clock > pet.homeAt) { pet.homeAt = 0; if (!b.mani) manifest(pet.home); savePet(); }   // a new droplet shows its home form
     const free = b.present && !battle.on && !b.carried && F.devil < 0.3 && F.sick < 0.3 && F.wings < 0.2 && !asleep();
     if (!b.mani && free && clock - (b.sugarAt || -99) < 6 && clock - b.maniAt > 20) manifest('sugar');
     else if (!b.mani && free && clock > b.maniNext) {
@@ -3339,6 +3349,7 @@ async function main() {
     if (!bot.close) o.push({ x: NEST.x, z: NEST.z, r: NEST.r + 0.3 });
     if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + B_RAD });
     if (tower.n > 0) o.push({ x: tower.x, z: tower.z, r: 0.22 + B_RAD });
+    o.push(...sleepers(B_RAD));
     return o;
   }
   const BOUND_D = P - 0.6, BOUND_B = P - 0.45, BOUND_T = P - 0.25;   // the invisible fence for the droplet, the helper and toys
@@ -3741,6 +3752,9 @@ async function main() {
     return true;
   }
   // The drops around a point, the droplet itself included: [{x, z, s, who}]
+  // A drop asleep on the floor stays put: the others, Sprig and the droplet go round it, and nobody tags it.
+  const twAsleep = (t) => !!(t.on && t.mind && t.mind.k === 'nap' && !t.air && !split.gather);
+  const sleepers = (r) => liveTws().filter(twAsleep).map((t) => ({ x: t.x, z: t.z, r: D_RAD * t.scale + r }));
   const allDrops = () => [{ x: b.x, z: b.z, s: b.scale, who: b }, ...liveTws().map((t) => ({ x: t.x, z: t.z, s: t.scale, who: t }))];
   function twinPhysics(dt) {
     for (const t of TWS) {
@@ -3766,6 +3780,7 @@ async function main() {
       let [nx, nz] = settle(t.x, t.z, dropObs(), BOUND_D);
       const sep = (ox, oz, R) => { const dx = nx - ox, dz = nz - oz, d = Math.hypot(dx, dz);
         if (d < R) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; nx = ox + ux * R; nz = oz + uz * R; const vn = t.vx * ux + t.vz * uz; if (vn < 0) { t.vx -= vn * ux; t.vz -= vn * uz; } } };
+      if (twAsleep(t)) { [t.x, t.z] = settle(t.x, t.z, dropObs(), BOUND_D); twMind(t, dt); continue; }
       if (!t.merging && clock > t.noSep && !b.carried) sep(b.x, b.z, D_RAD * (b.scale + t.scale) + 0.3 * (b.form.prickly + t.F.prickly));
       for (const o of TWS) if (o !== t && o.on && clock > t.noSep && clock > o.noSep) sep(o.x, o.z, D_RAD * (o.scale + t.scale) + 0.3 * (o.F.prickly + t.F.prickly));
       if (bot.on && !bot.carried) sep(bot.x, bot.z, D_RAD * t.scale + B_RAD);
@@ -3799,13 +3814,17 @@ async function main() {
     if (m.k === 'chase') {
       const tg = m.target;
       const tx = tg === b ? b.x : tg.x, tz = tg === b ? b.z : tg.z, ts = tg === b ? b.scale : tg.scale;
-      if ((tg !== b && !tg.on) || clock > m.until || (tg === b && (b.carried || b.air && b.y > CFG.plazaTop + 1))) { t.mind = { k: 'rest', until: clock + rnd(1, 2) }; return; }
+      if ((tg !== b && (!tg.on || twAsleep(tg))) || (tg === b && asleep()) || clock > m.until || (tg === b && (b.carried || b.air && b.y > CFG.plazaTop + 1))) { t.mind = { k: 'rest', until: clock + rnd(1, 2) }; return; }
       t.expr = 6; t.mouthT = 1;
-      if (Math.hypot(tx - t.x, tz - t.z) < D_RAD * (t.scale + ts) + 0.3) {   // tag!
+      const tagOk = clock - ((tg === b ? b : tg).taggedAt || -99) > 4 && m.from !== tg;   // no tag-backs: it has to catch someone else, or wait
+      if (tagOk && Math.hypot(tx - t.x, tz - t.z) < D_RAD * (t.scale + ts) + 0.3) {   // tag!
         addFx(1, (t.x + tx) / 2, CFG.plazaTop + 0.45, (t.z + tz) / 2, 6, 0.2, 0.07, 0.4, 0.6); addFx(0, tx, CFG.plazaTop + SZ * ts + 0.2, tz, 1, 0.1, 0.12, 0.8, 1.2);
-        t.expr = m.boo ? 5 : 1; t.mind = { k: 'rest', until: clock + rnd(1.2, 2.2) }; t.yawT = Math.atan2(tx - t.x, tz - t.z);
+        (tg === b ? b : tg).taggedAt = clock;
+        { const ax = t.x - tx, az = t.z - tz, al = Math.hypot(ax, az) || 1, lim = BOUND_D - 0.5;   // and runs off, giggling
+          t.mind = { k: 'wander', to: [clamp(t.x + ax / al * 2.2, -lim, lim), clamp(t.z + az / al * 2.2, -lim, lim)], n: 3, until: clock + 5 }; }
+        t.expr = m.boo ? 5 : 1; t.yawT = Math.atan2(tx - t.x, tz - t.z);
         if (m.boo) { t.svy += 5; addFx(3, tx, CFG.plazaTop + SZ * ts * 1.3, tz, 1, 0, 0.22, 0.3, 0.9); if (tg === b && !b.carried) b.expr = 3; }   // boo!
-        if (tg !== b) { tg.expr = 3; tg.mouthT = 1; tg.mind = { k: 'chase', target: t, until: clock + rnd(5, 9), wait: clock + 1.2 }; }   // now it's it
+        if (tg !== b) { tg.expr = 3; tg.mouthT = 1; tg.mind = { k: 'chase', target: t, from: t, until: clock + rnd(5, 9), wait: clock + 1.2 }; }   // now it's it (but can't tag straight back)
         return;
       }
       if (clock < (m.wait || 0)) { t.yawT = Math.atan2(tx - t.x, tz - t.z); return; }
@@ -3836,8 +3855,8 @@ async function main() {
     // rest: stand a moment, then choose something
     t.syT = 1; t.mouthT = 0.4;
     if (clock < m.until) return;
-    const others = allDrops().filter((o) => o.who !== t), r = Math.random();
-    if (night && r < 0.25) { t.mind = { k: 'nap', until: clock + rnd(15, 40) }; return; }
+    const others = allDrops().filter((o) => o.who !== t && !(o.who !== b && twAsleep(o.who)) && !(o.who === b && asleep())), r = Math.random();
+    // (no naps while split: they nap once they are one again)
     if (r < 0.42) {
       let to; for (let k = 0; k < 20; k++) { const an = rnd(0, Math.PI * 2), d = rnd(1, 3); to = [t.x + Math.cos(an) * d, t.z + Math.sin(an) * d];
         if (Math.max(Math.abs(to[0]), Math.abs(to[1])) < BOUND_D - 0.4 && inView(to[0], to[1], 0.75) && !inChargeZone(to[0], to[1], 0.3)) break; }
@@ -4227,7 +4246,7 @@ async function main() {
         if (a.t > 1.0) { b.leanZ = 0; b.syT = 1; popApart(b); return true; }
         return false; } },
     // Impish or Ghostly: it sneaks up on Sprig or one of its drops and startles them, or knocks the block tower down.
-    prank: { start(a) { a.phase = 0; b.expr = 5; b.mouthT = 0.4; const tws = liveTws(), botOk = bot.on && !bot.dead && !bot.carried && !battle.on && ['hover', 'patrol', 'beep', 'dance', 'cheer'].includes(bot.act.name);
+    prank: { start(a) { a.phase = 0; b.expr = 5; b.mouthT = 0.4; const tws = liveTws().filter((t) => !twAsleep(t)), botOk = bot.on && !bot.dead && !bot.carried && !battle.on && ['hover', 'patrol', 'beep', 'dance', 'cheer'].includes(bot.act.name);
         a.target = b.form.imp > 0.5 && tower.n > 0 && inView(tower.x, tower.z, 0.7) && Math.random() < 0.5 ? 'tower' : botOk && (Math.random() < 0.6 || !tws.length) ? 'bot' : tws.length ? tws[Math.floor(Math.random() * tws.length)] : null; },
       update(a) {
         const tg = a.target; if (!tg) return true;
@@ -4584,7 +4603,10 @@ async function main() {
   ];
   const NAMES = { d: 'Droplet', b: 'Sprig' };
   function startBattle() {
-    if (battle.on || !bot.on || dropCount() > 1) return;
+    if (battle.on || !bot.on) return;
+    if (dropCount() > 1) {   // split: they all come back together first, then the battle starts
+      battle.pending = clock + 40; if (!split.gather) gatherUp(); log('battle: gathering first'); return; }
+    battle.pending = 0;
     const rr = norm([cam.right[0], 0, cam.right[2]]), C = [0.9, 0.3];
     battle.dPos = [C[0] - rr[0] * 1.7, C[1] - rr[2] * 1.7]; battle.bPos = [C[0] + rr[0] * 1.7, C[1] + rr[2] * 1.7];
     Object.assign(battle, { on: true, phase: 'setup', t: 0, turn: Math.random() < 0.5 ? 'd' : 'b', hp: { d: 30, b: 30 }, text: 'A friendly battle!', last: { d: -1, b: -1 },
@@ -4606,6 +4628,10 @@ async function main() {
     else { bot.recoil = 1; bot.eye.syT = 1.3; addFx(1, bot.x, bot.y + 0.7, bot.z, 5, 0.3, 0.1, 0.4, 0.6); }
   }
   function battleTick(dt) {
+    if (!battle.on && battle.pending) {
+      if (clock > battle.pending) battle.pending = 0;   // gave up waiting
+      else if (dropCount() === 1 && !b.air && !b.carried && !(b.act && b.act.name === 'regroup')) startBattle();
+    }
     if (!battle.on) return;
     if (!b.present) { battle.on = false; return; }
     battle.t += dt; const B = battle;
@@ -4684,7 +4710,7 @@ async function main() {
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, TWS, split, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest, style: STYLE };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, TWS, split, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest, style: STYLE, at: (x, y, z) => project(x, y, z) };   // for trying animations (at: a point on screen, -1..1)
 
   // ---------------- frame
   const su = new Float32Array(164);
