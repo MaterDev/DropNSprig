@@ -67,7 +67,7 @@ const WAVES = [];
   for (let i = 0; i < CFG.waves; i++) {
     const t = i / (CFG.waves - 1);
     const L = 12 * Math.pow(0.5 / 12, t) * (0.85 + 0.3 * r());   // wavelength, 70 m down to 0.6 m
-    const k = 2 * Math.PI / L, w = Math.sqrt(CFG.g * k);           // deep-water dispersion
+    const k = 2 * Math.PI / L, w = 0.8 * Math.sqrt(CFG.g * k);     // deep-water dispersion, slowed 20% for a calmer sea
     const a = CFG.windDir + (r() - 0.5) * 2 * (0.3 + 0.9 * t);   // short waves spread wider
     const A = CFG.steep / k;                   // equal slope per wave
     const Q = 0.55 / (k * A * 32);                                  // Gerstner choppiness
@@ -109,6 +109,8 @@ struct Scene {
   moonD    : vec4f,   // the moon's disc: direction, phase (0 new, 0.5 full)
   orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, unused
   bot      : vec4f,   // the robot helper: base x, y, z; w: 0 absent, 2 present, or 10 + its gaze angle while in guard mode (searchlight)
+  twin     : vec4f,   // the droplet's split-off twin: x, y, z, size (0 when there is none)
+  drone    : vec4f,   // the rescue drone: x, y, z, on (0 or 1)
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -348,6 +350,10 @@ fn snowAt(p : vec2f) -> f32 {
   let rd = i.wp.xz - S.bot.xz;
   let botOn = select(0.0, 1.0, S.bot.w > 1.0);
   shadow += 0.3 * botOn * exp(-dot(rd, rd) / 0.2) / (1.0 + max(S.bot.y - S.camFwd.w, 0.0) * 2.0);
+  if (S.twin.w > 0.0) { let td = i.wp.xz - S.twin.xz; let tr = 0.32 * S.faceB.w * 1.6 * S.twin.w + max(S.twin.y - S.camFwd.w, 0.0) * 0.25;
+    shadow += 0.32 * exp(-dot(td, td) / (tr * tr)) / (1.0 + max(S.twin.y - S.camFwd.w, 0.0) * 1.2); }
+  if (S.drone.w > 0.0) { let dd = i.wp.xz - S.drone.xz; let dh = max(S.drone.y - S.camFwd.w, 0.0);
+    shadow += 0.28 * exp(-dot(dd, dd) / (0.3 + dh * 0.08)) / (1.0 + dh * 0.35); }
   // Sides: a lip of turf, then earth, darker and wet near the waterline.
   var side = mix(vec3f(0.4, 0.28, 0.18), vec3f(0.24, 0.17, 0.12), smoothstep(0.2, -0.6, i.wp.y));
   side *= 0.85 + 0.25 * vnoise(vec2f(i.wp.x + i.wp.z, i.wp.y) * vec2f(3.0, 14.0));
@@ -635,6 +641,9 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let sway = sin(S.cam.w * 1.6 + g.x * 0.4 + g.y * 0.3 + g.w * 6.0) * 0.07 + 0.05;
   var push = vec2f(0.0);
   let db = vec2f(g.x, g.y) - S.blob.xz; push += normalize(db + 1e-4) * 0.3 * exp(-dot(db, db) / 0.35);
+  if (S.twin.w > 0.0) { let dt2 = vec2f(g.x, g.y) - S.twin.xz; push += normalize(dt2 + 1e-4) * 0.25 * exp(-dot(dt2, dt2) / 0.25); }
+  if (S.drone.w > 0.0) { let dw = vec2f(g.x, g.y) - S.drone.xz; let lowK = exp(-max(S.drone.y - S.camFwd.w - 1.0, 0.0) * 0.8);
+    push += normalize(dw + 1e-4) * (0.35 + 0.1 * sin(S.cam.w * 23.0 + g.w * 30.0)) * lowK * exp(-dot(dw, dw) / 1.2); }
   let dr = vec2f(g.x, g.y) - S.bot.xz; push += normalize(dr + 1e-4) * 0.22 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(dr, dr) / 0.3);
   p += vec3f(dir.x * 0.25 + sway + push.x, 1.0, dir.y * 0.25 + push.y) * h * up;
   var o : VO; o.wp = p; o.pos = S.viewProj * vec4f(p, 1.0); o.t = up; o.tone = fract(g.w * 13.0); return o;
@@ -1159,6 +1168,14 @@ function meshKit() {
         }
       }
     },
+    // A box centred at c with half-sizes h, flat-shaded.
+    box(c, h, col, st = [-3, 0]) {
+      for (const [ax, sg] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) {
+        const n = [0, 0, 0]; n[ax] = sg; const u = (ax + 1) % 3, v = (ax + 2) % 3;
+        const P = (a, bb) => { const p = [...c]; p[ax] += sg * h[ax]; p[u] += a * h[u]; p[v] += bb * h[v]; return p; };
+        for (const q of [P(-1, -1), P(1, -1), P(1, 1), P(-1, -1), P(1, 1), P(-1, 1)]) put(q, n, col, st);
+      }
+    },
     // A tapering tube along a list of points with matching radii.
     tube(pts, radii, col, st = [-3, 0], K = 10) {
       for (let k = 0; k < pts.length - 1; k++) {
@@ -1307,6 +1324,91 @@ function batteryMesh() {
   for (const y of [-0.04, 0.02]) k.lathe([[0.071, y - 0.006], [0.071, y + 0.006]], () => [1, 1, 1], [-1, 0], 18);
   return new Float32Array(k.out);
 }
+// The rescue drone: a white pod with four ducted rotors, a beacon, and a winch with a three-pronged claw.
+function droneMeshes() {
+  const white = [0.93, 0.94, 0.96], orange = [1.0, 0.5, 0.12], dark = [0.2, 0.22, 0.25], metal = [0.6, 0.63, 0.67];
+  const body = meshKit();
+  body.blob([0, 0, 0], [0.3, 0.13, 0.3], white, [-3, 0], 24, 12);
+  body.lathe([[0.295, -0.025], [0.31, 0.0], [0.295, 0.025]], () => orange, [-3, 0], 28);
+  body.blob([0, 0.09, 0.03], [0.16, 0.09, 0.16], [0.35, 0.75, 0.95], [-3, 0], 18, 10);                    // a glass dome
+  body.blob([0, 0.19, 0.03], [0.035, 0.035, 0.035], [1, 0.2, 0.15], [-2, 0]);                                // beacon
+  body.tube([[0, -0.1, 0], [0, -0.2, 0]], [0.07, 0.06], dark, [-3, 0], 14);                                  // the winch
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const tx = sx * 0.44, tz = sz * 0.44;
+    body.tube([[sx * 0.2, 0, sz * 0.2], [tx, 0.02, tz]], [0.035, 0.03], white, [-3, 0], 8);
+  }
+  // A duct round each rotor at the arm tips (lathe builds round the origin, so its vertices are moved there).
+  const out = body.out, duct = meshKit(); duct.lathe([[0.19, -0.035], [0.225, -0.035], [0.225, 0.045], [0.19, 0.045], [0.19, -0.035]], () => orange, [-3, 0], 24);
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) for (let i = 0; i < duct.out.length; i += 11) {
+    out.push(duct.out[i] + sx * 0.44, duct.out[i + 1] + 0.02, duct.out[i + 2] + sz * 0.44, ...duct.out.slice(i + 3, i + 11));
+  }
+  for (const [x, c] of [[-0.31, [0.2, 1, 0.3]], [0.31, [1, 0.25, 0.2]]]) body.blob([x, 0, 0.05], [0.025, 0.025, 0.025], c, [-2, 0]);   // running lights
+  const rotor = meshKit();
+  rotor.blob([0, 0, 0], [0.19, 0.008, 0.03], [0.82, 0.84, 0.88], [-3, 0], 10, 4); rotor.blob([0, 0, 0], [0.03, 0.008, 0.19], [0.82, 0.84, 0.88], [-3, 0], 10, 4);
+  rotor.blob([0, 0.01, 0], [0.03, 0.02, 0.03], dark, [-3, 0], 8, 4);
+  const cable = meshKit(); cable.tube([[0, 0, 0], [0, -1, 0]], [0.012, 0.012], dark, [-3, 0], 6);
+  const claw = meshKit(); claw.blob([0, -0.03, 0], [0.065, 0.045, 0.065], metal, [-3, 0], 14, 8); claw.lathe([[0.06, -0.07], [0.075, -0.06], [0.06, -0.05]], () => orange, [-3, 0], 16);
+  const prong = meshKit(); prong.tube([[0, 0, 0], [0.05, -0.05, 0], [0.065, -0.13, 0], [0.03, -0.19, 0]], [0.016, 0.015, 0.013, 0.01], metal, [-3, 0], 6);
+  const F = (k) => new Float32Array(k.out);
+  return { droneBody: F(body), rotor: F(rotor), cable: F(cable), claw: F(claw), prong: F(prong) };
+}
+// The toy box and its toys. Each is centred on its middle (the box and the telescope stand on their base).
+const BLOCK_COLS = [[0.86, 0.2, 0.22], [0.98, 0.78, 0.2], [0.25, 0.5, 0.9], [0.3, 0.75, 0.38]];
+function toyMeshes() {
+  const F = (k) => new Float32Array(k.out), o = {};
+  const red = [0.72, 0.13, 0.15], gold = [0.96, 0.76, 0.3], wood = [0.36, 0.22, 0.13], inside = [0.22, 0.13, 0.08];
+  // The chest: four walls and a floor, so it is hollow when the lid is up; gold bands; a star on the front.
+  const box = meshKit(), W = 0.52, D = 0.34, H = 0.44, t = 0.035;
+  box.box([0, 0.03, 0], [W + 0.02, 0.03, D + 0.02], wood);
+  box.box([0, H / 2, D - t], [W, H / 2, t], red); box.box([0, H / 2, -D + t], [W, H / 2, t], red);
+  box.box([W - t, H / 2, 0], [t, H / 2, D], red); box.box([-W + t, H / 2, 0], [t, H / 2, D], red);
+  box.box([0, 0.07, 0], [W - t, 0.01, D - t], inside);
+  for (const x of [-0.33, 0.33]) box.box([x, H / 2, 0], [0.035, H / 2 + 0.004, D + 0.006], gold);
+  box.blob([0, 0.24, D + 0.006], [0.075, 0.075, 0.012], gold, [-2, 0.3]);
+  o.toyBox = F(box);
+  // The lid, hinged at its back edge (its origin), lying along +z.
+  const lid = meshKit();
+  lid.box([0, 0.04, D], [W + 0.015, 0.04, D + 0.015], red);
+  lid.blob([0, 0.08, D], [W, 0.06, D], red, [-3, 0], 20, 8);
+  for (const x of [-0.33, 0.33]) lid.box([x, 0.06, D], [0.035, 0.065, D + 0.02], gold);
+  lid.blob([0, 0.14, D], [0.09, 0.05, 0.06], [0.2, 0.62, 0.3]); for (const sx of [-1, 1]) lid.blob([0.11 * sx, 0.14, D], [0.08, 0.035, 0.05], [0.2, 0.62, 0.3]);   // a green bow
+  o.boxLid = F(lid);
+  // A beach ball: coloured bands, so you can see it roll.
+  const ball = meshKit(), bandC = [[0.95, 0.95, 0.95], [0.9, 0.18, 0.2], [0.98, 0.8, 0.2], [0.25, 0.5, 0.9], [0.3, 0.75, 0.4], [0.95, 0.95, 0.95]], R = 0.17, prof = [];
+  for (let i = 0; i <= 16; i++) { const a = -Math.PI / 2 + i / 16 * Math.PI; prof.push([Math.cos(a) * R + 1e-4, Math.sin(a) * R]); }
+  ball.lathe(prof, (y) => bandC[Math.min(5, Math.floor((y / R + 1) / 2 * 6))], [-3, 0], 20);
+  o.ball = F(ball);
+  // Wooden blocks: a cube with a lighter raised square on each face.
+  BLOCK_COLS.forEach((c, i) => { const k = meshKit(), lt = c.map((v) => v * 0.6 + 0.4);
+    k.box([0, 0, 0], [0.12, 0.12, 0.12], c); k.box([0, 0, 0], [0.085, 0.085, 0.125], lt); k.box([0, 0, 0], [0.125, 0.085, 0.085], lt); k.box([0, 0, 0], [0.085, 0.125, 0.085], lt);
+    o['block' + i] = F(k); });
+  // A spinning top: striped, with a little handle.
+  const top = meshKit(), tp = [[0.001, -0.135], [0.03, -0.115], [0.13, -0.035], [0.15, -0.005], [0.13, 0.025], [0.04, 0.045], [0.022, 0.06], [0.022, 0.125], [0.001, 0.135]];
+  top.lathe(tp, (y) => y > 0.05 ? gold : Math.floor((y + 0.135) / 0.035) % 2 ? [0.95, 0.95, 0.95] : [0.85, 0.15, 0.2], [-3, 0], 22);
+  o.top = F(top);
+  // A bubble wand: a stick and a ring.
+  const wand = meshKit(); wand.tube([[0, -0.18, 0], [0, 0.1, 0]], [0.012, 0.012], [0.95, 0.5, 0.7], [-3, 0], 8);
+  { const pts = [], rr = []; for (let i = 0; i <= 18; i++) { const a = i / 18 * Math.PI * 2; pts.push([Math.sin(a) * 0.065, 0.165 + Math.cos(a) * 0.065, 0]); rr.push(0.012); } wand.tube(pts, rr, [0.6, 0.85, 1], [-3, 0], 6); }
+  o.wand = F(wand);
+  // A little telescope on a tripod, pointing up and forward (+z).
+  const sc = meshKit(), navy = [0.16, 0.22, 0.45];
+  for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2 + 0.5; sc.tube([[0, 0.42, 0], [Math.sin(a) * 0.24, 0, Math.cos(a) * 0.24]], [0.014, 0.012], wood, [-3, 0], 6); }
+  sc.tube([[0, 0.34, -0.24], [0, 0.48, 0.0], [0, 0.6, 0.24]], [0.04, 0.05, 0.066], navy, [-3, 0], 14);
+  for (const [y, z] of [[0.48, 0.0], [0.585, 0.21]]) sc.tube([[0, y - 0.006, z - 0.012], [0, y + 0.006, z + 0.012]], [0.07, 0.07], gold, [-3, 0], 14);
+  sc.blob([0, 0.61, 0.255], [0.055, 0.055, 0.02], [0.6, 0.8, 1], [-2, 0.2]);
+  o.scope = F(sc);
+  // Snow: a ball (unit radius), and the snowman's face, hat and twig arms, in the head's unit size.
+  const snow = meshKit(); snow.blob([0, 0, 0], [1, 1, 1], [0.96, 0.97, 1.0], [-1, 1], 18, 12); o.snowBall = F(snow);
+  const face = meshKit(), coal = [0.08, 0.08, 0.1];
+  for (const sx of [-1, 1]) face.blob([0.32 * sx, 0.28, 0.88], [0.11, 0.11, 0.07], coal);
+  face.tube([[0, 0.04, 0.93], [0, 0.0, 1.25], [0, -0.03, 1.6]], [0.13, 0.08, 0.015], [1, 0.5, 0.1], [-3, 0], 10);
+  for (let i = 0; i < 5; i++) { const a = -0.55 + i * 0.275; face.blob([Math.sin(a) * 0.62, -0.34 - Math.cos(a) * 0.12, Math.cos(a) * 0.72], [0.06, 0.06, 0.05], coal); }
+  face.lathe([[0.62, 0.78], [0.62, 0.84], [0.42, 0.84], [0.42, 1.5], [0.001, 1.5]], (y) => y < 0.95 ? [0.75, 0.12, 0.15] : [0.1, 0.1, 0.12], [-3, 0], 18);   // a top hat
+  o.snowFace = F(face);
+  const arm = meshKit(); arm.tube([[0, 0, 0], [0.5, 0.18, 0], [1.0, 0.42, 0]], [0.05, 0.04, 0.025], wood, [-3, 0], 6); arm.tube([[0.62, 0.22, 0], [0.82, 0.48, 0]], [0.03, 0.015], wood, [-3, 0], 5);
+  o.twig = F(arm);
+  return o;
+}
 // A devil horn for the droplet: base at the origin, curling out and up (in the droplet's model units).
 function hornMesh() {
   const k = meshKit(), pts = [], rad = [];
@@ -1331,6 +1433,8 @@ function stationMesh(st) {
 }
 // Where the tree stands on the plaza, and its fence's radius: nothing goes inside.
 const TREE = { x: -0.6, z: -4.6, fence: 1.6 };
+// The droplet's toy box: a chest on the left of the plaza, its front turned toward the camera.
+const TOYBOX = { x: -4.7, z: 0.9, r: 0.62, yaw: 0.75 };
 const outsideTree = (x, z, m = 0) => Math.hypot(x - TREE.x, z - TREE.z) > TREE.fence + m;
 function pushOutOfTree(x, z, m) {
   const dx = x - TREE.x, dz = z - TREE.z, d = Math.hypot(dx, dz), R = TREE.fence + m;
@@ -1460,7 +1564,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 560, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 592, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -1472,6 +1576,9 @@ async function main() {
     { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
   const sceneLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
   const sceneBg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: sceneU } }, { binding: 1, resource: { buffer: waveU } }] });
+  const sceneU2 = device.createBuffer({ size: 592, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // the twin's copy
+  const sceneBg2 = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: sceneU2 } }, { binding: 1, resource: { buffer: waveU } }] });
+  const su2 = new Float32Array(148);
 
   const ds = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' };
   const ms = { count: MSAA };
@@ -1557,6 +1664,7 @@ async function main() {
   // The helper's parts and the droplet's horns, placed by matrices each frame (up to 12 at once).
   const hornV = upload(hornMesh(), GPUBufferUsage.VERTEX), hornN = hornMesh().length / 11;
   const battV = upload(batteryMesh(), GPUBufferUsage.VERTEX), battN = batteryMesh().length / 11;
+  const xtraV = Object.fromEntries(Object.entries({ ...droneMeshes(), ...toyMeshes() }).map(([k, a]) => [k, [upload(a, GPUBufferUsage.VERTEX), a.length / 11]]));
   let wingV, wingN;
   function buildWing() { const m = wingMesh(STYLE.drop().wings.map((v) => v * 0.95)); if (wingV) wingV.destroy(); wingV = upload(m, GPUBufferUsage.VERTEX); wingN = m.length / 11; }
   buildWing();
@@ -1568,7 +1676,7 @@ async function main() {
     botV = Object.fromEntries(Object.entries(botM).map(([k, a]) => [k, upload(a, GPUBufferUsage.VERTEX)]));
   }
   buildBot();
-  const partInst = new Float32Array(24 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const partInst = new Float32Array(64 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const MAXP = 8, MAXF = 4, MAXFX = 280;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
   const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -1846,16 +1954,19 @@ async function main() {
   const groundAt = (x, z, t) => onPlaza(x, z, 0.15) ? CFG.plazaTop : waveHeight(x, z, t) - 0.42 * SZ;
   const hosted = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.droplet);
   const b = { present: !hosted, nb: { left: false, right: false }, x: -2.6, z: 0.8, y: CFG.plazaTop, vx: 0, vy: 0, vz: 0, air: false, crouch: 0, yaw: 0.4, yawT: 0.4, spin: 0,
-    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, gazeU: 0, gazeV: 0, gazeTU: 0, gazeTV: 0, mouth: 0.3, mouthT: 0.3, moodAt: 3, blink: 1, blinkAt: 2, act: null, swim: false, exprCur: 0, exprPrev: 0, exprK: 1, lxS: 0, lzS: 0, freeze: -1 };
+    sy: 1, svy: 0, syT: 1, leanX: 0, leanZ: 0, expr: 0, gazeU: 0, gazeV: 0, gazeTU: 0, gazeTV: 0, mouth: 0.3, mouthT: 0.3, scale: 1, scaleT: 1, moodAt: 3, blink: 1, blinkAt: 2, act: null, swim: false, exprCur: 0, exprPrev: 0, exprK: 1, lxS: 0, lzS: 0, freeze: -1 };
   const ripples = [{ x: 0, z: 0, t0: -99, a: 0 }, { x: 0, z: 0, t0: -99, a: 0 }];
   let ripIdx = 0;
   function splash(x, z, a) { ripples[ripIdx] = { x, z, t0: clock, a }; ripIdx = 1 - ripIdx; }
   function faceCamera() { return Math.atan2(cam.pos[0] - b.x, cam.pos[2] - b.z); }
   function hop(tx, tz, big = false) {   // start a hop toward (tx, tz); returns false if airborne
     if (b.air || b.crouch > 0) return false;
-    if (!b.allowWater) { const m = P - 0.7; tx = clamp(tx, -m, m); tz = clamp(tz, -m, m); }   // stay on the plaza
-    [tx, tz] = pushOutOfTree(tx, tz, 0.75);   // and out of the tree's fence
+    b.hopGoal = [tx, tz]; b.lastHopAt = clock;
+    const obs = dropObs();
+    [tx, tz] = settle(tx, tz, obs, BOUND_D);   // stay on the plaza, out of the tree's fence and the toy box
     [tx, tz] = clearOfBot(tx, tz);   // and never onto the helper or its station
+    [tx, tz] = settle(tx, tz, obs, BOUND_D);
+    [tx, tz] = navStep(b.x, b.z, tx, tz, obs, BOUND_D, navD);   // round anything in the way, never into it
     let dx = tx - b.x, dz = tz - b.z; const d = Math.hypot(dx, dz);
     const lim = big ? 3.4 : CFG.maxHop;
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
@@ -1876,12 +1987,13 @@ async function main() {
     if (b.swim) splash(b.x, b.z, 0.08);
   }
   function physics(dt) {
+    if (!b.carried) {
     if (b.crouch > 0) { b.crouch -= dt; if (b.crouch <= 0 && b.pending) launch(); }
     if (b.air) {
       b.vy -= G * dt;
       b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
       if (!outsideTree(b.x, b.z, 0.72)) {   // the fence stops it: slide around it, never through
-        [b.x, b.z] = pushOutOfTree(b.x, b.z, 0.72);
+        [b.x, b.z] = settle(b.x, b.z, dropObs(), BOUND_D);
         const nx = b.x - TREE.x, nz = b.z - TREE.z, nl = Math.hypot(nx, nz), vn = (b.vx * nx + b.vz * nz) / nl;
         if (vn < 0) { b.vx -= vn * nx / nl; b.vz -= vn * nz / nl; }
       }
@@ -1897,6 +2009,16 @@ async function main() {
     } else {
       const gy = groundAt(b.x, b.z, clock);
       b.y += (gy - b.y) * (1 - Math.exp(-dt * (b.swim ? 6 : 30)));   // buoyant bob when swimming
+    }
+    // The invisible fence (and the obstacles): whatever pushed it, it ends up on the plaza and outside them.
+    if (!b.allowWater && !b.carried) {
+      const [nx, nz] = settle(b.x, b.z, dropObs(), BOUND_D);
+      if (nx !== b.x || nz !== b.z) {
+        const ex = nx - b.x, ez = nz - b.z, el = Math.hypot(ex, ez) || 1, vn = (b.vx * ex + b.vz * ez) / el;
+        if (vn < 0) { b.vx -= vn * ex / el; b.vz -= vn * ez / el; }   // the push stops motion into the fence, not along it
+        b.x = nx; b.z = nz;
+      }
+    }
     }
     // Squash and stretch: a damped spring on vertical scale (volume kept: width = 1/sqrt(height)).
     const k = 160, c = 9;
@@ -1926,6 +2048,9 @@ async function main() {
   }
   function addPoop(x, z) {
     if (pet.poops.length >= 6) return;
+    // Never where it would be hidden or out of reach: not in the nest, under the tree, the station or the toy box, nor off the edge.
+    [x, z] = settle(x, z, [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.35 }, { x: NEST.x, z: NEST.z, r: NEST.r + 0.3 }, { x: STATION.x, z: STATION.z, r: STATION.r + 0.3 },
+      { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + 0.3 }], P - 0.9);
     pet.poops.push({ x, z, t0: clock, clean: -1, s: rnd(0.85, 1.15), yaw: rnd(0, 6.28) });
   }
   function petTick(dt) {
@@ -2063,9 +2188,6 @@ async function main() {
     <div class="sb-bot" data-testid="stats-bar-helper"><div class="sb-name" data-testid="stats-bar-helper-name">Sprig</div>
       <div class="sb-doing" data-testid="stats-bar-helper-doing"></div>
       <div class="sb-batt"><span>Battery</span><span class="sb-track"><span class="sb-fill" data-testid="stats-bar-helper-battery"></span></span></div></div>
-    <div class="sb-sep"></div>
-    <div class="sb-acts">${['feed', 'pet', 'clean', 'battle'].map((k) => `<span class="sb-btn" data-action="${k}" data-testid="stats-bar-${k}-button">${ICON[k]}
-      <span class="sb-tip">${k[0].toUpperCase() + k.slice(1)}</span>${k === 'clean' ? '<span class="sb-badge" data-testid="stats-bar-clean-button-count"></span>' : ''}</span>`).join('')}</div>
     <div class="sb-fight" data-testid="stats-bar-battle">
       <span class="sb-hp">Droplet <span class="sb-track"><span class="sb-fill" data-testid="stats-bar-battle-droplet-hp"></span></span></span>
       <span class="sb-move" data-testid="stats-bar-battle-move"></span>
@@ -2079,10 +2201,13 @@ async function main() {
     giggle: 'Giggling', blep: 'Blep', skyGaze: 'Stargazing', swim: 'Swimming', surprised: 'Startled!', curious: 'Curious', goto: 'On the way',
     eat: 'Eating', petted: 'Being petted', poop: 'Busy…', relieved: 'Relieved', shiver: 'Shivering', mope: 'Moping', travel: 'Off travelling',
     wakeUp: 'Awake!', fly: 'Flying for joy', tantrum: 'Throwing a tantrum', stretch: 'Stretching', catchSnow: 'Catching snowflakes',
-    snuggle: 'Snuggling Sprig', feelSick: 'Feeling poorly', hide: 'Hiding behind Sprig', chase: 'Playing tag', battle: 'Battling', tossBattery: 'Tossing Sprig a battery' };
+    snuggle: 'Snuggling Sprig', feelSick: 'Feeling poorly', hide: 'Hiding behind Sprig', chase: 'Playing tag', battle: 'Battling', tossBattery: 'Tossing Sprig a battery',
+    carried: 'Wheee! (rescue drone)', lookUp: 'Look, a drone!', kickBall: 'Kicking the ball about', ballWithSprig: 'Playing catch with Sprig',
+    buildTower: 'Building a tower', spinTop: 'Spinning a top', bubbles: 'Blowing bubbles', stargaze: 'Looking for shooting stars',
+    bellySlide: 'Belly-sliding on the snow', buildSnowman: 'Building a snowman', twins: 'Split in two, playing tag' };
   const BOT_DOING = { hover: 'Hovering nearby', patrol: 'On patrol (defence mode)', beep: 'Beeping a tune', clean: 'Cleaning up', feed: 'Fetching a snack',
     pet: 'Giving pats', wake: 'Waking it up', guard: 'Guarding (defence mode)', recharge: 'Recharging', dance: 'Dancing along', cheer: 'Cheering',
-    tag: 'Playing tag', battle: 'Battling', dead: 'Out of power!', thanks: 'Back on! Thank you!' };
+    tag: 'Playing tag', battle: 'Battling', dead: 'Out of power!', thanks: 'Back on! Thank you!', carried: 'Carried home by the drone', catchBall: 'Playing catch', tidy: 'Tidying the toys away' };
   const ageText = () => { const h = (Date.now() - pet.born) / HOUR; return h < 1 ? 'newborn' : h < 48 ? `${Math.floor(h)} h old` : `${Math.floor(h / 24)} days old`; };
   let panelAt = 0;
   function panelTick() {
@@ -2100,8 +2225,6 @@ async function main() {
     q1('stats-bar-doing').textContent = an === 'nap' ? (b.act.phase === 1 ? 'Sleeping in its nest' : 'Off to bed') : (DOING[an] || an);
     q1('stats-bar-helper-doing').textContent = BOT_DOING[bot.act.name] || bot.act.name;
     const bf = q1('stats-bar-helper-battery'); bf.style.width = (bot.battery * 100).toFixed(0) + '%'; bf.style.background = barCol(bot.battery);
-    q1('stats-bar-clean-button-count').textContent = dirty ? String(dirty) : '';
-    q1('stats-bar-clean-button').classList.toggle('off', !dirty);
     q1('stats-bar-battle').classList.toggle('on', battle.on || clock < battle.endAt);
     q1('stats-bar-battle').classList.toggle('off', !battle.on);
     q1('stats-bar-battle').querySelector('.sb-move').textContent = battle.text;
@@ -2263,6 +2386,9 @@ async function main() {
       update(a) { b.syT = 0.93 + 0.02 * Math.sin(a.t * 1.6); b.leanX = 0.06; if (a.t > a.dur) { b.leanX = 0; b.syT = 1; return true; } return false; } },
   });
   function startAct(name) { b.allowWater = false;   // both characters always stay on the plaza
+    const prev = b.act;
+    if (prev && LIB[prev.name] && LIB[prev.name].end) LIB[prev.name].end(prev);
+    if (toysReady) actChanged(prev, name);   // (the toys are made later in start-up than the first act)
     b.act = { name, t: 0 }; LIB[name].start(b.act); }
   let chooseAct = function () {
     if (!b.present) return startAct('idle');
@@ -2311,15 +2437,18 @@ async function main() {
     battleTick(dt);
     sfxTick(dt);
     botTick(dt);
+    droneTick(dt);
+    rescueTick(dt);
     panelTick();
     const a = b.act; a.t += dt;
     // Sprig ran flat: the droplet notices and helps (unless it is asleep, eating or otherwise busy).
-    if (bot.dead && clock - bot.deadAt > 1.2 && !b.air && !['tossBattery', 'eat', 'poop', 'nap', 'battle', 'wakeUp', 'goto', 'travel'].includes(a.name)) return startAct('tossBattery');
+    if (bot.dead && !bot.carried && !drone.on && clock - bot.deadAt > 1.2 && !b.air && !b.carried && !['tossBattery', 'eat', 'poop', 'nap', 'battle', 'wakeUp', 'goto', 'travel'].includes(a.name)) return startAct('tossBattery');
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
       if (clock - ptr.movedAt < 3) b.yawT = Math.atan2(ptr.world[0] - b.x, ptr.world[1] - b.z);
       else if (clock - ptr.movedAt > 2.5 && clock - ptr.movedAt < 3.2 && Math.hypot(ptr.world[0] - b.x, ptr.world[1] - b.z) > 1.6) return startAct('curious');
     }
+    if (b.carried && a.name !== 'carried') startAct('carried');
     if (LIB[a.name].update(a, dt)) chooseAct();
   }
 
@@ -2409,12 +2538,32 @@ async function main() {
   });
   // What the droplet chooses next: shaped by its forms, its needs, and the time of day.
   const DAY_PLAN = {
-    dawn:    { nap: 3, stretch: 2, lookAround: 2, idle: 2, skyGaze: 1 },
-    morning: { stretch: 1.2, wander: 2.5, catchSnow: 1.2, dance: 1, idle: 1.5, lookAround: 1, giggle: 0.5, wink: 0.5, blep: 0.4, snuggle: 0.7, spin: 0.4 },
-    day:     { wander: 2.5, dance: 1, spin: 0.6, catchSnow: 0.8, idle: 1.5, lookAround: 0.8, giggle: 0.5, wink: 0.4, blep: 0.5, nap: 0.5, snuggle: 0.6 },
-    evening: { skyGaze: 1, nap: 1.2, wander: 2, idle: 2, snuggle: 1, lookAround: 1, dance: 0.5, catchSnow: 0.8, blep: 0.3 },
-    night:   { nap: 3, shiver: 2, snuggle: 2, lookAround: 1, skyGaze: 0.8, wander: 0.7, idle: 1 },
+    dawn:    { nap: 1.5, stretch: 2, lookAround: 1.5, idle: 1.5, skyGaze: 1, stargaze: 1, bubbles: 0.6 },
+    morning: { stretch: 1, wander: 1.6, catchSnow: 1, dance: 0.8, idle: 1, lookAround: 0.6, giggle: 0.4, wink: 0.4, blep: 0.3, snuggle: 0.5, spin: 0.3,
+               kickBall: 1.2, ballWithSprig: 0.9, twins: 0.9, buildTower: 0.8, bubbles: 0.8, bellySlide: 0.9, buildSnowman: 0.7, spinTop: 0.6 },
+    day:     { wander: 1.6, dance: 0.8, spin: 0.4, catchSnow: 0.6, idle: 1, lookAround: 0.5, giggle: 0.4, wink: 0.3, blep: 0.4, nap: 0.2, snuggle: 0.5,
+               kickBall: 1.2, ballWithSprig: 1, twins: 1, buildTower: 0.9, bubbles: 0.8, bellySlide: 1, buildSnowman: 0.8, spinTop: 0.7 },
+    evening: { skyGaze: 0.8, nap: 0.6, wander: 1.4, idle: 1.4, snuggle: 0.8, lookAround: 0.7, dance: 0.4, catchSnow: 0.6, blep: 0.3,
+               stargaze: 1.2, spinTop: 0.7, bubbles: 0.8, buildTower: 0.5, twins: 0.6, kickBall: 0.5, buildSnowman: 0.5, bellySlide: 0.5 },
+    night:   { nap: 1.6, shiver: 1, snuggle: 1.5, lookAround: 1, skyGaze: 0.8, wander: 0.7, idle: 1, stargaze: 1.2, spinTop: 0.5, bubbles: 0.5, twins: 0.4 },
   };
+  // Whether a game can be played just now (its toy free, its partner about).
+  function available(k) {
+    const free = (id) => { const t = toy(id); return !(t.state === 'held' && t.holder === 'bot') && !t.intoBox; };
+    switch (k) {
+      case 'snuggle': return bot.on && !bot.dead;
+      case 'ballWithSprig': return free('ball') && bot.on && !bot.dead && !bot.carried && bot.battery > 0.45 && !battle.on && ['hover', 'patrol', 'beep', 'dance', 'cheer'].includes(bot.act.name);
+      case 'kickBall': return free('ball');
+      case 'spinTop': return free('top');
+      case 'bubbles': return free('wand');
+      case 'stargaze': return free('scope');
+      case 'buildTower': return tower.n === 0 && [0, 1, 2, 3].every((i) => free('block' + i));
+      case 'buildSnowman': return !snowman;
+      case 'twins': return !tw.on;
+    }
+    return true;
+  }
+
   function gazeSky() {
     const which = sky.moonUp > 0.5 ? 'moon' : sky.sunUp ? 'sun' : null;
     if (!which) return startAct('lookAround');
@@ -2431,7 +2580,7 @@ async function main() {
     if (pet.happy > 0.88 && clock > b.flyAt && r < 0.3) { b.flyAt = clock + rnd(70, 160); return startAct('fly'); }
     if ((pet.hunger > 0.75 || pet.happy < 0.3) && r < 0.5) return startAct('mope');
     if (b.swim) { b.gotoTarget = viewSpot(1.2); return startAct('goto'); }   // somehow in the water: straight back onto the plaza
-    const W = Object.entries(DAY_PLAN[per]).filter(([k]) => k !== 'snuggle' || bot.on);
+    const W = Object.entries(DAY_PLAN[per]).filter(([k]) => available(k) && (!TOY_ACTS.includes(k) || pet.energy > 0.2));
     let x = Math.random() * W.reduce((s, [, w]) => s + w, 0);
     for (const [k, w] of W) { x -= w; if (x <= 0) return k === 'skyGaze' ? gazeSky() : startAct(k); }
     startAct('idle');
@@ -2442,7 +2591,7 @@ async function main() {
   // Collision: each has a round footprint, and they never overlap (TOUCH is the closest their centres get).
   const D_RAD = 0.47 * SZ * 0.92, B_RAD = 0.3 * BS, TOUCH = D_RAD + B_RAD;
   function collide() {
-    if (!bot.on || !b.present) return;
+    if (!bot.on || !b.present || bot.carried || b.carried) return;
     let dx = b.x - bot.x, dz = b.z - bot.z, d = Math.hypot(dx, dz);
     if (d >= TOUCH) return;
     if (d < 1e-4) { dx = 1; dz = 0; d = 1; } else { dx /= d; dz /= d; }
@@ -2534,7 +2683,9 @@ async function main() {
         const p = a.p; if (!p || (p.clean >= 0 && a.phase === 0)) return true;
         bot.look = [p.x, p.z];
         if (a.phase === 0) { const dx = bot.x - p.x, dz = bot.z - p.z, d = Math.hypot(dx, dz) || 1;
-          if (botGo(p.x + dx / d * 0.45, p.z + dz / d * 0.45, 2.2)) { a.phase = 1; a.t1 = a.t; } return a.t > 20; }
+          const [gx, gz] = settle(p.x + dx / d * 0.45, p.z + dz / d * 0.45, botObs(), BOUND_B);   // the nearest spot it can actually stand on
+          if (botGo(gx, gz, 2.2) || d < 0.75) { a.phase = 1; a.t1 = a.t; }
+          if (a.t > 20) { [p.x, p.z] = settle(p.x, p.z, botObs(), BOUND_B); } return a.t > 25; }
         bot.headPitchT = 0.5; bot.hoverT = 0.14; for (const m of bot.arms) { m.pT = 0.9; m.rT = 0.05; }
         if (Math.random() < 0.6) addFx2({ kind: 1, x: p.x + rnd(-0.15, 0.15), y: CFG.plazaTop + 0.12, z: p.z + rnd(-0.15, 0.15), vx: (bot.x - p.x) * 1.5, vy: 0.55, vz: (bot.z - p.z) * 1.5, size: 0.07, dur: 0.6 });
         if (a.t - a.t1 > 1.6 && p.clean < 0) { p.clean = clock; pet.happy = clamp(pet.happy + 0.05, 0, 1); savePet(); beep(1);
@@ -2608,6 +2759,10 @@ async function main() {
         bot.close = true; botGo(STATION.x, STATION.z, 0.5);
         bot.yawT = STATION.yaw; bot.look = null;   // back to the post, facing out
         bot.hoverT = 0.06; bot.eye.syT = 0.25; for (const m of bot.arms) { m.pT = 0.05; m.rT = 0.05; }
+        if (a.thankDrone && a.t - (a.t1 || 0) < 3) {   // it blinks on and waves up at the drone that brought it
+          bot.headScan = 0; bot.headPitchT = -0.6; bot.eye.syT = 1; happyEyes(); bot.arms[0].pT = 2.6 + 0.35 * Math.sin(a.t * 12); bot.arms[0].rT = 0.3;
+          if (Math.random() < 0.03) beep(1);
+        } else { bot.headPitchT = 0; bot.headScan = null; }
         bot.battery = Math.min(1, bot.battery + dt / 50);
         if (Math.random() < dt * 14) { const an = rnd(0, 6.28), r = rnd(0.4, 0.47);
           addFx2({ kind: 1, x: STATION.x + Math.cos(an) * r, y: CFG.plazaTop + 0.1, z: STATION.z + Math.sin(an) * r, vy: 0.9, size: 0.06, dur: 0.8 }); }
@@ -2641,8 +2796,13 @@ async function main() {
     update(a) { botGo(bot.x, bot.z, 0); bot.look = null; bot.hoverT = -0.05; bot.headPitchT = 0.55; bot.headScan = 0.25;
       bot.eye.syT = 0.03; bot.eye.sxT = 0.6; for (const m of bot.arms) { m.pT = -0.15; m.rT = 0.35; }
       if (Math.random() < 0.004) addFx(6, bot.x, bot.y + 0.9 * BS, bot.z, 1, 0.05, 0.12, 0.4, 1);
-      if (a.t > 45) { bot.battery = 0.12; bot.dead = false; addFx(1, bot.x, bot.y + 1.0 * BS, bot.z, 4, 0.2, 0.08, 0.4, 0.8); return true; }   // its reserve cell, if nobody comes
+      if (a.t > 90) { bot.battery = 0.12; bot.dead = false; addFx(1, bot.x, bot.y + 1.0 * BS, bot.z, 4, 0.2, 0.08, 0.4, 0.8); return true; }   // its reserve cell, if nobody comes
       return !bot.dead; } };
+  // Hanging from the rescue drone: arms dangle, and if it is flat, its eyes stay off.
+  BOT.carried = { start(a) { a.wasDead = bot.dead; bot.spin = 0; },
+    update(a) { for (const m of bot.arms) { m.pT = -0.05; m.rT = 0.45; } bot.headPitchT = 0.2; bot.headScan = 0;
+      if (a.wasDead) { bot.eye.syT = 0.03; bot.eye.sxT = 0.6; } else { bot.eye.syT = 1.15; bot.eye.sxT = 1.1; if (Math.random() < 0.01) beep(Math.random()); }
+      return !bot.carried; } };
   // Back on! A bonk on the head and it blinks awake, bounces, spins and says thank you.
   BOT.thanks = { start(a) { bot.dead = false; bot.battery = 0.29; a.notes = 0; },
     update(a) { bot.look = [b.x, b.z]; bot.headScan = null;
@@ -2682,11 +2842,12 @@ async function main() {
       return false; } };
   function botThink() {
     if (battle.on) return botStart('battle');
-    if (bot.battery < 0.3) return botStart('recharge');
+    if (bot.battery < Math.max(0.3, 0.12 + Math.hypot(bot.x - STATION.x, bot.z - STATION.z) * 1.6 / (1.4 * 150))) return botStart('recharge');
     const per = period(), sleeping = asleep(), dn = b.act ? b.act.name : '';
     if (sleeping && (per === 'morning' || per === 'day') && bot.wokeDay !== today() && b.act.t - (b.act.t0 || 0) > 20) return botStart('wake');
     if (pet.poops.some((p) => p.clean < 0 && clock - p.t0 > 6)) return botStart('clean');
     if (pet.hunger > 0.55 && !pet.foods.some((f) => f.eaten < 0) && dn !== 'eat' && !sleeping) return botStart('feed');
+    if (toysToTidy().length && !playing() && clock - (b.lastToyAt || -99) > 20 && bot.battery > 0.45 && Math.random() < 0.6) return botStart('tidy');
     if (sleeping || night > 0.55) return botStart('guard');
     if ((b.form.devil > 0.3 || b.form.sick > 0.4 || pet.happy < 0.4) && clock - bot.lastPet > 20 && canInteract()) return botStart('pet');
     if (dn === 'dance') return botStart('dance');
@@ -2711,10 +2872,13 @@ async function main() {
         || (b.act && b.act.name === 'dance') || b.form.wings > 0.3 || battle.on) return botThink();
     }
     if (BOT[a.name].update(a, dt)) botThink();
+    if (bot.carried) return;
     if (!bot.dead && a.name !== 'thanks' && (a.name !== 'recharge' || a.phase === 0)) bot.battery = Math.max(0, bot.battery - dt / 150);   // about two and a half minutes of work
     // Running flat: whatever it is doing (short of a battle), it goes to charge.
     if (bot.battery <= 0 && !bot.dead && !['battle', 'dead', 'thanks'].includes(a.name) && !(a.name === 'recharge' && a.phase === 1)) { botStart('dead'); return; }
-    if (bot.battery < 0.06 && !['recharge', 'battle', 'dead', 'thanks'].includes(a.name)) botStart('recharge');
+    // It heads home in time: what the trip back will cost, with plenty to spare.
+    const need = 0.1 + Math.hypot(bot.x - STATION.x, bot.z - STATION.z) * 1.6 / (1.4 * 150);
+    if (bot.battery < need && !['recharge', 'battle', 'dead', 'thanks', 'carried'].includes(a.name)) botStart('recharge');
     if (bot.battery < 0.25 && !bot.dead && a.name !== 'thanks') { bot.eye.syT = Math.min(bot.eye.syT, 0.55); bot.hoverT = Math.min(bot.hoverT, 0.12); bot.goSpeed = Math.min(bot.goSpeed, 1.1); }   // tired
   }
   function botPhysics(dt) {
@@ -2725,8 +2889,11 @@ async function main() {
       const ax = bot.x - land[0], az = bot.z - land[1], ad = Math.hypot(ax, az) || 1;
       bot.dodge = [bot.x + ax / ad * 0.9, bot.z + az / ad * 0.9]; bot.dodgeT = clock + 0.9;
     }
+    if (bot.carried) { bot.hoverH = bot.y - CFG.plazaTop; return armsAndFace(dt); }
+    const obs = botObs();
     let tx = bot.tx ?? bot.x, tz = bot.tz ?? bot.z;
     if (bot.dodge && clock < bot.dodgeT) [tx, tz] = bot.dodge;
+    if (Math.hypot(tx - bot.x, tz - bot.z) > 0.3) [tx, tz] = navStep(bot.x, bot.z, tx, tz, obs, BOUND_B, navB);   // round the tree, the nest and the rest
     const dx = tx - bot.x, dz = tz - bot.z, d = Math.hypot(dx, dz);
     const want = d > 0.04 ? Math.min(bot.goSpeed * (bot.dodge && clock < bot.dodgeT ? 1.4 : 1), d * 2.2) : 0;
     let wx = d > 0.04 ? dx / d * want : 0, wz = d > 0.04 ? dz / d * want : 0;
@@ -2740,11 +2907,10 @@ async function main() {
       } }
     bot.vx += (wx - bot.vx) * ease1(4, dt); bot.vz += (wz - bot.vz) * ease1(4, dt);
     bot.x += bot.vx * dt; bot.z += bot.vz * dt;
-    const m = P - 0.45; bot.x = clamp(bot.x, -m, m); bot.z = clamp(bot.z, -m, m);
-    [bot.x, bot.z] = pushOutOfTree(bot.x, bot.z, 0.42);
+    { const [nx, nz] = settle(bot.x, bot.z, obs, BOUND_B);
+      if (nx !== bot.x || nz !== bot.z) { const ex = nx - bot.x, ez = nz - bot.z, el = Math.hypot(ex, ez) || 1, vn = (bot.vx * ex + bot.vz * ez) / el;
+        if (vn < 0) { bot.vx -= vn * ex / el; bot.vz -= vn * ez / el; } bot.x = nx; bot.z = nz; } }
     if (!bot.close) {
-      const nd = Math.hypot(bot.x - NEST.x, bot.z - NEST.z), nr = NEST.r + 0.3;
-      if (nd < nr) { bot.x = NEST.x + (bot.x - NEST.x) / (nd || 1) * nr; bot.z = NEST.z + (bot.z - NEST.z) / (nd || 1) * nr; }
       const ex = bot.x - b.x, ez = bot.z - b.z, ed = Math.hypot(ex, ez) || 1;
       if (ed < Math.max(bot.near, TOUCH) && !b.air) { bot.x = b.x + ex / ed * Math.max(bot.near, TOUCH); bot.z = b.z + ez / ed * Math.max(bot.near, TOUCH); }
     }
@@ -2757,6 +2923,9 @@ async function main() {
     bot.roll = 0.04 * Math.sin(clock * 1.3) + clamp(wrapA(bot.yawT - bot.yaw) * -0.15, -0.2, 0.2);
     bot.hoverH += (bot.hoverT - bot.hoverH) * ease1(3, dt);
     bot.y = CFG.plazaTop + bot.hoverH + (bot.hoverT > 0.1 ? 0.035 * Math.sin(clock * 2.4) : 0);
+    armsAndFace(dt);
+  }
+  function armsAndFace(dt) {
     // Head: scans when told to, otherwise watches the droplet's face.
     let hyT = 0, hpT = bot.headPitchT;
     if (bot.headScan != null) hyT = bot.headScan;
@@ -2815,9 +2984,980 @@ async function main() {
       for (const sd of [1, -1]) out.push(['wing', M4.mul(model, M4.mul(M4.T(0.16 * sd, 0.56, -0.2),
         M4.mul(M4.RY(sd * (0.55 - 0.15 * beat)), M4.mul(M4.RZ(sd * (fast ? 0.5 : 0.18) * beat), M4.S(sd * W, W, W)))))]);
     }
+    if (drone.on) droneParts(out);
+    worldParts(out);
     const g = b.form.devil;
     if (g > 0.03) for (const sx of [1, -1]) out.push(['horn', M4.mul(model, M4.mul(M4.T(0.16 * sx, 0.72, 0.05), M4.mul(M4.RZ(-0.3 * sx), M4.S(g * sx, g, g))))]);
     return out;
+  }
+
+  let snowman = null, twinU = () => [0, 0, 0, 0]; const tower = { n: 0, x: 0, z: 0 };
+
+  // =====================================================================================
+  // The world they share: obstacles, paths around them, the invisible fence, and the rescue drone.
+  // =====================================================================================
+  // Round obstacles, each radius already grown by the mover's own footprint.
+  function dropObs() {
+    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.72 }, { x: STATION.x, z: STATION.z, r: STATION.r + D_RAD }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + D_RAD }];
+    if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + D_RAD });
+    if (tower.n > 0 && !(b.act && b.act.name === 'buildTower')) o.push({ x: tower.x, z: tower.z, r: 0.22 + D_RAD });
+    return o;
+  }
+  function botObs() {
+    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.42 }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + B_RAD }];
+    if (!bot.close) o.push({ x: NEST.x, z: NEST.z, r: NEST.r + 0.3 });
+    if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + B_RAD });
+    if (tower.n > 0) o.push({ x: tower.x, z: tower.z, r: 0.22 + B_RAD });
+    return o;
+  }
+  const BOUND_D = P - 0.6, BOUND_B = P - 0.45, BOUND_T = P - 0.25;   // the invisible fence for the droplet, the helper and toys
+  // Push a point out of every obstacle and back inside the fence. If an obstacle pins it against the
+  // fence (the gap behind the tree is too narrow), it slides along the fence and out the nearer side.
+  function settle(x, z, obs, m) {
+    for (let k = 0; k < 4; k++) {
+      x = clamp(x, -m, m); z = clamp(z, -m, m);
+      for (const o of obs) { const dx = x - o.x, dz = z - o.z, d = Math.hypot(dx, dz);
+        if (d < o.r) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; x = o.x + ux * o.r; z = o.z + uz * o.r; } }
+    }
+    x = clamp(x, -m, m); z = clamp(z, -m, m);
+    for (const o of obs) { const dx = x - o.x, dz = z - o.z;
+      if (Math.hypot(dx, dz) < o.r - 1e-3) {
+        if (Math.abs(z) >= m - 1e-3) x = clamp(o.x + (dx >= 0 ? 1 : -1) * Math.sqrt(Math.max(0, o.r * o.r - dz * dz)), -m, m);
+        else if (Math.abs(x) >= m - 1e-3) z = clamp(o.z + (dz >= 0 ? 1 : -1) * Math.sqrt(Math.max(0, o.r * o.r - dx * dx)), -m, m);
+      } }
+    return [x, z];
+  }
+  const segHits = (x, z, tx, tz, o, pad = 0) => { const dx = tx - x, dz = tz - z, L2 = dx * dx + dz * dz || 1e-9, u = clamp(((o.x - x) * dx + (o.z - z) * dz) / L2, 0, 1);
+    return Math.hypot(x + dx * u - o.x, z + dz * u - o.z) < o.r + pad - 1e-3; };
+  // The next waypoint toward (tx, tz): the target itself if the way is clear, otherwise a point around
+  // the first obstacle in the way, on whichever side makes the shorter trip (kept for a while, so it does not dither).
+  function navStep(x, z, tx, tz, obs, m, memo) {
+    let hit = null, best = 1e9;
+    for (const o of obs) {
+      if (Math.hypot(tx - o.x, tz - o.z) < o.r || Math.hypot(x - o.x, z - o.z) < o.r - 0.02) continue;
+      if (segHits(x, z, tx, tz, o)) { const d = Math.hypot(o.x - x, o.z - z); if (d < best) { best = d; hit = o; } }
+    }
+    if (!hit) { if (memo) memo.o = null; return [tx, tz]; }
+    const R = hit.r + 0.28, a0 = Math.atan2(z - hit.z, x - hit.x);
+    let pick = null, cost = 1e9, side = 0;
+    for (let k = 1; k <= 12; k++) for (const sg of [1, -1]) {
+      const a = a0 + sg * k * Math.PI / 12, wx = hit.x + Math.cos(a) * R, wz = hit.z + Math.sin(a) * R;
+      if (Math.abs(wx) > m || Math.abs(wz) > m) continue;
+      if (obs.some((o) => Math.hypot(wx - o.x, wz - o.z) < o.r || segHits(x, z, wx, wz, o))) continue;
+      let c = Math.hypot(wx - x, wz - z) + Math.hypot(tx - wx, tz - wz);
+      if (memo && memo.o && memo.o.x === hit.x && memo.o.z === hit.z && clock < memo.until && memo.side !== sg) c += 3;   // stick to the side chosen
+      if (c < cost) { cost = c; pick = [wx, wz]; side = sg; }
+    }
+    if (!pick) return [tx, tz];
+    if (memo && (!memo.o || memo.o.x !== hit.x || memo.o.z !== hit.z || clock > memo.until)) { memo.o = hit; memo.side = side; memo.until = clock + 4; }
+    return pick;
+  }
+  const navD = {}, navB = {};
+
+  // ---------------- the rescue drone
+  // A little winch drone that flies in when one of them is stuck, out of power, or off the plaza with nobody
+  // to help: it hovers over them, lowers a claw, lifts them on its cable (they swing like a pendulum),
+  // carries them round the tree to safety, sets them down and flies away.
+  const drone = { on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ax: 0, az: 0, yaw: 0, cable: 0.2, claw: 0, phase: 0, who: null, dest: null, t: 0, ox: 0, oz: 0, ovx: 0, ovz: 0, lastAt: -99, nav: {} };
+  const DRONE_HOME = [P + 7, 9, -P - 5], CLAW = 0.2;
+  const payloadTop = (who) => who === 'bot' ? 1.5 : SZ * MODEL.height * 1.0;
+  const payloadPos = (who) => who === 'bot' ? [bot.x, bot.y, bot.z] : [b.x, b.y + b.hover, b.z];
+  function startRescue(who, dest) {
+    if (drone.on || clock - drone.lastAt < 8) return false;
+    Object.assign(drone, { on: true, who, dest, phase: 0, t: 0, cable: 0.2, claw: 0, ox: 0, oz: 0, ovx: 0, ovz: 0, vx: 0, vy: 0, vz: 0, nav: {} });
+    [drone.x, drone.y, drone.z] = DRONE_HOME; drone.y += CFG.plazaTop;
+    if (who === 'bot') bot.rescueAt = clock; else b.rescueAt = clock;
+    log(`rescue: ${who} -> ${dest.map((v) => v.toFixed(1))}`);
+    return true;
+  }
+  // Fly toward a point: a spring with a speed limit, so it speeds up, slows down and tilts like a real one.
+  function droneFly(gx, gy, gz, dt, vmax = 3) {
+    if (Math.hypot(gx - drone.x, gz - drone.z) > 0.4) [gx, gz] = navStep(drone.x, drone.z, gx, gz, [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.75 }], 99, drone.nav);
+    const kp = 3.2, kd = 3.0;
+    let ax = kp * (gx - drone.x) - kd * drone.vx, ay = kp * (gy - drone.y) - kd * drone.vy, az = kp * (gz - drone.z) - kd * drone.vz;
+    const al = Math.hypot(ax, ay, az), amax = 5; if (al > amax) { ax *= amax / al; ay *= amax / al; az *= amax / al; }
+    drone.vx += ax * dt; drone.vy += ay * dt; drone.vz += az * dt;
+    const sp = Math.hypot(drone.vx, drone.vz); if (sp > vmax) { drone.vx *= vmax / sp; drone.vz *= vmax / sp; }
+    drone.x += drone.vx * dt; drone.y += drone.vy * dt; drone.z += drone.vz * dt;
+    drone.ax += (ax - drone.ax) * ease1(8, dt); drone.az += (az - drone.az) * ease1(8, dt);
+    if (sp > 0.4) drone.yaw += wrapA(Math.atan2(drone.vx, drone.vz) - drone.yaw) * ease1(2, dt);
+    return Math.hypot(gx - drone.x, gy - drone.y, gz - drone.z) < 0.12 && Math.hypot(drone.vx, drone.vy, drone.vz) < 0.25;
+  }
+  // The load swings under the drone: a damped pendulum driven by the drone's own acceleration.
+  function swing(dt, L) {
+    const g = 9.8, c = 1.1;
+    drone.ovx += (-(g / L) * drone.ox - c * drone.ovx - drone.ax) * dt; drone.ovz += (-(g / L) * drone.oz - c * drone.ovz - drone.az) * dt;
+    drone.ox += drone.ovx * dt; drone.oz += drone.ovz * dt;
+    const o = Math.hypot(drone.ox, drone.oz), lim = 0.55 * L; if (o > lim) { drone.ox *= lim / o; drone.oz *= lim / o; }
+  }
+  // Where the claw is, and the direction the cable runs up from it.
+  function clawPoint() {
+    const L = drone.cable + CLAW, h = Math.sqrt(Math.max(1e-4, L * L - drone.ox * drone.ox - drone.oz * drone.oz));
+    return { x: drone.x + drone.ox, y: drone.y - 0.2 - h, z: drone.z + drone.oz, ux: -drone.ox / L, uy: h / L, uz: -drone.oz / L };
+  }
+  // Hang the load from the claw: its top at the claw, its body along the cable.
+  function hangLoad() {
+    const c = clawPoint(), H = payloadTop(drone.who);
+    const bx = c.x - c.ux * H, by = c.y - c.uy * H, bz = c.z - c.uz * H;
+    if (drone.who === 'bot') {
+      const Y = bot.yaw + bot.spin, f = c.ux * Math.sin(Y) + c.uz * Math.cos(Y), s = c.ux * Math.cos(Y) - c.uz * Math.sin(Y);
+      bot.x = bx; bot.y = by; bot.z = bz; bot.pitch = Math.asin(clamp(f, -0.8, 0.8)); bot.roll = -Math.asin(clamp(s, -0.8, 0.8));
+    } else {
+      const Y = b.yaw + b.spin, f = c.ux * Math.sin(Y) + c.uz * Math.cos(Y), s = c.ux * Math.cos(Y) - c.uz * Math.sin(Y);
+      b.x = bx; b.y = by; b.hover = 0; b.z = bz; b.leanX = f; b.leanZ = -s;
+    }
+  }
+  // A matrix whose y axis points along (x, y, z) and is that long: for cables.
+  function alignY(x, y, z) {
+    const n = Math.hypot(x, y, z) || 1, Y = [x / n, y / n, z / n];
+    let X = cross(Y, Math.abs(Y[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]); X = norm(X); const Z = cross(X, Y);
+    return new Float32Array([X[0], X[1], X[2], 0, Y[0] * n, Y[1] * n, Y[2] * n, 0, Z[0], Z[1], Z[2], 0, 0, 0, 0, 1]);
+  }
+  function droneParts(out) {
+    const d = drone, k = 1.15, Y = d.yaw, f = d.ax * Math.sin(Y) + d.az * Math.cos(Y), sd = d.ax * Math.cos(Y) - d.az * Math.sin(Y);
+    const base = M4.mul(M4.T(d.x, d.y, d.z), M4.mul(M4.RY(Y), M4.mul(M4.RX(clamp(f * 0.06, -0.4, 0.4)), M4.mul(M4.RZ(clamp(-sd * 0.06, -0.4, 0.4)), M4.S(k, k, k)))));
+    out.push(['droneBody', base]);
+    [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([sx, sz], i) => out.push(['rotor', M4.mul(base, M4.mul(M4.T(sx * 0.44, 0.03, sz * 0.44), M4.RY(clock * 47 * (i % 2 ? 1 : -1) + i)))]));
+    const c = clawPoint(), wx = d.x, wy = d.y - 0.2 * k, wz = d.z;
+    out.push(['cable', M4.mul(M4.T(wx, wy, wz), alignY(wx - c.x, wy - c.y - CLAW, wz - c.z))]);   // the cable mesh runs from 0 down to -1 along y
+    const claw = M4.mul(M4.T(c.x, c.y + CLAW, c.z), M4.mul(alignY(c.ux, c.uy, c.uz), M4.S(k, k, k)));
+    out.push(['claw', claw]);
+    for (let i = 0; i < 3; i++) out.push(['prong', M4.mul(claw, M4.mul(M4.RY(i * 2.094), M4.mul(M4.T(0.045, -0.06, 0), M4.RZ(0.45 - 0.75 * d.claw))))]);
+  }
+  function droneTick(dt) {
+    if (!drone.on) return;
+    const d = drone, who = d.who; d.t += dt;
+    const top = CFG.plazaTop, H = payloadTop(who), cruise = top + 3.25;
+    // Rotor wash: a little snow kicked up when it flies low.
+    if (d.y - top < 3.2 && Math.random() < dt * 10) addFx(6, d.x + rnd(-0.5, 0.5), top + 0.05, d.z + rnd(-0.5, 0.5), 1, 0.1, 0.18, 0.4, 0.9);
+    if (d.phase === 0) {   // fly in and hover over them, a little above their head
+      const [px, py, pz] = payloadPos(who), above = py + H + 1.0;
+      if (droneFly(px, Math.max(above, d.t < 2 ? cruise : above), pz, dt) || (d.t > 9 && Math.hypot(px - d.x, pz - d.z) < 0.3)) { d.phase = 1; d.t1 = d.t; }
+      if (who === 'drop' && d.t > 1 && !b.carried && b.act && b.act.name !== 'carried' && Math.hypot(px - d.x, pz - d.z) < 3) startAct('lookUp');
+    } else if (d.phase === 1) {   // lower the claw onto them
+      const [px, py, pz] = payloadPos(who); droneFly(px, py + H + 1.0, pz, dt);
+      const want = d.y - 0.2 - CLAW - (py + H); d.cable = Math.min(want, d.cable + dt * 0.9);
+      if (d.cable >= want - 0.02) { d.phase = 2; d.t1 = d.t; d.cable = want; }
+    } else if (d.phase === 2) {   // close the claw: clunk
+      const [px, py, pz] = payloadPos(who); droneFly(px, py + H + 1.0, pz, dt);
+      d.claw = Math.min(1, (d.t - d.t1) / 0.35);
+      if (d.claw >= 1) { d.phase = 3; d.t1 = d.t;
+        const c = clawPoint(); addFx2({ kind: 7, x: c.x, y: c.y, z: c.z, size: 0.5, dur: 0.3, v: 1 });
+        if (who === 'bot') { bot.carried = true; botStart('carried'); } else { b.carried = true; b.air = false; b.crouch = 0; b.pending = null; startAct('carried'); }
+        d.ox = d.oz = d.ovx = d.ovz = 0; }
+    } else if (d.phase === 3) {   // reel in a little and climb
+      droneFly(d.x, cruise, d.z, dt, 1.5); d.cable = Math.max(0.35, d.cable - dt * 0.8);
+      swing(dt, d.cable + CLAW + H * 0.5); hangLoad();
+      if (d.y > cruise - 0.15 && d.cable <= 0.36) { d.phase = 4; d.t1 = d.t; }
+    } else if (d.phase === 4) {   // carry them across, round the tree
+      const arrived = droneFly(d.dest[0], cruise, d.dest[1], dt, 2.2);
+      swing(dt, d.cable + CLAW + H * 0.5); hangLoad();
+      if ((arrived && Math.hypot(d.ox, d.oz) < 0.06) || d.t - d.t1 > 25) { d.phase = 5; d.t1 = d.t; }
+    } else if (d.phase === 5) {   // lower them gently to the ground
+      droneFly(d.dest[0], cruise, d.dest[1], dt, 0.6);
+      const want = d.y - 0.2 - CLAW - (top + H);
+      d.cable = Math.min(want, d.cable + dt * 0.8); swing(dt, d.cable + CLAW + H * 0.5); hangLoad();
+      if (d.cable >= want - 0.01) { d.phase = 6; d.t1 = d.t; release(); }
+    } else if (d.phase === 6) {   // claw open, reel in, and off it goes
+      d.claw = Math.max(0, 1 - (d.t - d.t1) / 0.3);
+      if (d.t - d.t1 > 0.5) d.cable = Math.max(0.2, d.cable - dt * 1.2);
+      if (d.t - d.t1 > 1.0) droneFly(DRONE_HOME[0], DRONE_HOME[1] + top, DRONE_HOME[2], dt, 3.5); else droneFly(d.x, d.y, d.z, dt);
+      if (d.t - d.t1 > 1.0 && d.y > top + 7.5) { d.on = false; d.lastAt = clock; }
+    }
+    if (d.t > 70) {   // something went wrong: let go wherever it is, safely
+      if (bot.carried || b.carried) release(); d.on = false; d.lastAt = clock;
+    }
+  }
+  function release() {
+    const who = drone.who, top = CFG.plazaTop;
+    if (who === 'bot' && bot.carried) {
+      bot.carried = false; [bot.x, bot.z] = settle(bot.x, bot.z, botObs(), BOUND_B); bot.y = top + 0.02; bot.hoverH = 0.02; bot.pitch = bot.roll = 0;
+      bot.vx = bot.vz = 0; bot.dead = false; bot.stuck = {};
+      const onPad = Math.hypot(bot.x - STATION.x, bot.z - STATION.z) < STATION.r;
+      if (onPad) { botStart('recharge'); bot.act.phase = 1; bot.act.t1 = 0; bot.act.thankDrone = true; bot.battery = Math.max(bot.battery, 0.02); }
+      else { botStart('thanks'); bot.battery = Math.max(bot.battery, 0.3); }
+      addFx(1, bot.x, top + 0.2, bot.z, 8, 0.4, 0.09, 0.4, 0.8);
+    } else if (who === 'drop' && b.carried) {
+      b.carried = false; [b.x, b.z] = settle(b.x, b.z, dropObs(), BOUND_D); b.y = top; b.swim = false; b.air = false; b.leanX = b.leanZ = 0;
+      b.svy -= 4; b.stuck = {}; startAct('giggle'); addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4);
+    }
+  }
+  LIB.carried = { start(a) { b.expr = 3; b.mouthT = 1; },
+    update(a) { b.expr = a.t < 1.2 ? 3 : 1; b.mouthT = 1; b.syT = 1.08 + 0.04 * Math.sin(a.t * 5);
+      if (a.t > 1.5 && Math.random() < 0.02) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 1, 0.2, 0.12, 0.8, 1.2);
+      return !b.carried; } };
+  LIB.lookUp = { start(a) { b.expr = 3; b.mouthT = 1; },
+    update(a) { b.leanX = -0.2; b.gazeTV = 0.9; if (drone.on) b.yawT = Math.atan2(drone.x - b.x, drone.z - b.z);
+      return b.carried || !drone.on || a.t > 8; } };
+  // Watching for trouble. Moving at all counts as progress; going nowhere while trying does not.
+  function stuckCheck(s, x, z, trying, limit) {
+    if (!trying) { s.x0 = x; s.z0 = z; s.t0 = clock; return false; }
+    if (s.x0 == null || Math.hypot(x - s.x0, z - s.z0) > 0.6) { s.x0 = x; s.z0 = z; s.t0 = clock; return false; }
+    return clock - s.t0 > limit;
+  }
+  function rescueTick(dt) {
+    if (drone.on || !b.present) return;
+    bot.stuck = bot.stuck || {}; b.stuck = b.stuck || {};
+    // Sprig: out of power and nobody has come, or trying to get somewhere and going nowhere.
+    if (bot.on && !bot.carried) {
+      const trying = !bot.dead && bot.tx != null && Math.hypot(bot.tx - bot.x, bot.tz - bot.z) > 0.8 && bot.goSpeed > 0.3 && !battle.on;
+      const deadLong = bot.dead && clock - bot.deadAt > 18 && !(b.act && b.act.name === 'tossBattery');
+      if (deadLong || stuckCheck(bot.stuck, bot.x, bot.z, trying, 9)) {
+        const home = bot.dead || bot.battery < 0.4;
+        const dest = home ? [STATION.x, STATION.z] : settle(bot.tx, bot.tz, botObs(), BOUND_B);
+        if (startRescue('bot', dest)) return;
+      }
+    }
+    // The droplet: off the plaza, or hopping and hopping and getting nowhere.
+    if (!b.carried && !battle.on) {
+      b.offT = !onPlaza(b.x, b.z, 0.2) || b.swim ? (b.offT || 0) + dt : 0;
+      const trying = clock - (b.lastHopAt || -99) < 1.5 && b.hopGoal && Math.hypot(b.hopGoal[0] - b.x, b.hopGoal[1] - b.z) > 1.0;
+      if (b.offT > 1.5 || stuckCheck(b.stuck, b.x, b.z, trying, 10)) {
+        const s = viewSpot(1.5); startRescue('drop', settle(s[0], s[1], dropObs(), BOUND_D));
+      }
+    }
+  }
+
+  // =====================================================================================
+  // Toys, the twin, and the droplet's games.
+  // =====================================================================================
+  function rotAxis(ax, a) {
+    const l = Math.hypot(...ax) || 1, x = ax[0] / l, y = ax[1] / l, z = ax[2] / l, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return new Float32Array([t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0, t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0, t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0, 0, 0, 0, 1]);
+  }
+  function ortho(R) {   // keep a rotation a rotation as it is integrated
+    const x = norm([R[0], R[1], R[2]]); let y = [R[4], R[5], R[6]]; const d = dot(x, y); y = norm([y[0] - d * x[0], y[1] - d * x[1], y[2] - d * x[2]]); const z = cross(x, y);
+    R.set([x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1]);
+  }
+  const I4 = () => M4.T(0, 0, 0);
+  const ballistic = (from, to, T, g = 9.8) => [(to[0] - from[0]) / T, (to[1] - from[1]) / T + 0.5 * g * T, (to[2] - from[2]) / T];
+  // r: footprint radius; rest: bounce; fr: how fast it stops on the grass.
+  const TOYDEF = { ball: { r: 0.17, rest: 0.6, fr: 1.1 }, block: { r: 0.15, rest: 0.2, fr: 5 }, top: { r: 0.15, rest: 0.25, fr: 2.5 }, wand: { r: 0.1, rest: 0.15, fr: 6 }, scope: { r: 0.28, rest: 0, fr: 9 } };
+  const toys = [{ id: 'ball', kind: 'ball', mesh: 'ball' }, ...BLOCK_COLS.map((c, i) => ({ id: 'block' + i, kind: 'block', mesh: 'block' + i })),
+    { id: 'top', kind: 'top', mesh: 'top' }, { id: 'wand', kind: 'wand', mesh: 'wand' }, { id: 'scope', kind: 'scope', mesh: 'scope' }]
+    .map((t) => Object.assign(t, { state: 'box', x: TOYBOX.x, y: CFG.plazaTop, z: TOYBOX.z, vx: 0, vy: 0, vz: 0, R: I4(), w: [0, 0, 0], r: TOYDEF[t.kind].r, lastUsed: -99, holder: null }));
+  const toy = (id) => toys.find((t) => t.id === id);
+  var toysReady = true;
+  function actChanged(prev, name) {   // a game over: note when, and put down anything still on its head
+    if (prev && TOY_ACTS.includes(prev.name)) b.lastToyAt = clock;
+    for (const t of toys) if (t.state === 'held' && t.holder === 'b' && name !== 'carried') dropToy(t);
+  }
+  const TOY_ACTS = ['kickBall', 'ballWithSprig', 'buildTower', 'spinTop', 'bubbles', 'stargaze', 'buildSnowman', 'bellySlide', 'twins'];
+  BUSY.push(...TOY_ACTS);
+  const playing = () => !!(b.act && TOY_ACTS.includes(b.act.name));
+  const boxFwd = () => [Math.sin(TOYBOX.yaw), Math.cos(TOYBOX.yaw)];
+  const boxFront = (rad) => { const [fx, fz] = boxFwd(); return [TOYBOX.x + fx * (TOYBOX.r + rad + 0.15), TOYBOX.z + fz * (TOYBOX.r + rad + 0.15)]; };
+  const boxOpen = () => { TOYBOX.openUntil = clock + 0.5; };
+  const headTop = () => b.y + b.hover + SZ * MODEL.height * b.sy * b.scale * 0.97;
+  const catchHands = () => { const Y = Math.atan2(b.x - bot.x, b.z - bot.z); return [bot.x + Math.sin(Y) * 0.38 * BS, bot.y + 0.45 * BS, bot.z + Math.cos(Y) * 0.38 * BS]; };   // where its hands will be, facing the droplet
+  const handsPos = () => { const Y = bot.yaw + bot.spin; return [bot.x + Math.sin(Y) * 0.38 * BS, bot.y + 0.45 * BS, bot.z + Math.cos(Y) * 0.38 * BS]; };
+  const upright = { ball: 0.17, block: 0.12, top: 0.135, wand: 0.2, scope: 0 };
+  // How high a lying toy's centre sits: from its shape and which way up it is.
+  function support(t) {
+    const R = t.R, u = (c) => Math.abs(R[c * 4 + 1]);
+    if (t.kind === 'ball') return t.r;
+    if (t.kind === 'block') return 0.12 * (u(0) + u(1) + u(2));
+    if (t.kind === 'top') { const c = u(1); return 0.135 * c + 0.145 * Math.sqrt(Math.max(0, 1 - c * c)); }
+    if (t.kind === 'wand') { const c = u(1); return 0.014 + 0.18 * c; }
+    return 0;
+  }
+  // Lying still, a toy settles: a block onto a face, a top or wand onto its side, the telescope upright.
+  function align(t, dt) {
+    const R = t.R, f = Math.min(1, dt * 9);
+    if (t.kind === 'block') {
+      let j = 0, best = -1; for (let c = 0; c < 3; c++) if (Math.abs(R[c * 4 + 1]) > best) { best = Math.abs(R[c * 4 + 1]); j = c; }
+      const a = [R[j * 4], R[j * 4 + 1], R[j * 4 + 2]], s = Math.sign(a[1]) || 1, ax = cross(a, [0, s, 0]), an = Math.acos(clamp(Math.abs(a[1]), -1, 1));
+      if (an > 1e-3 && Math.hypot(...ax) > 1e-6) t.R = M4.mul(rotAxis(ax, an * f), R);
+    } else if (t.kind !== 'ball') {
+      const want = t.kind === 'scope' ? 1 : t.kind === 'top' ? 0.3 : 0;
+      let a = [R[4], R[5], R[6]]; if (a[1] < 0 && t.kind !== 'scope') a = a.map((v) => -v);
+      const cur = Math.asin(clamp(a[1], -1, 1)), tgt = Math.asin(want), ax = cross(a, [0, 1, 0]);
+      if (Math.abs(cur - tgt) > 1e-3 && Math.hypot(...ax) > 1e-6) t.R = M4.mul(rotAxis(ax, (tgt - cur) * f), R);
+    }
+    ortho(t.R);
+  }
+  function toyObs(t) {
+    const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + t.r }, { x: NEST.x, z: NEST.z, r: NEST.r * 0.9 + t.r }, { x: STATION.x, z: STATION.z, r: STATION.r * 0.85 + t.r }];
+    if (!t.intoBox && !t.fromBox && !t.flyTo) o.push({ x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + t.r });
+    if (snowman && snowman.balls.length) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + t.r });
+    return o;
+  }
+  // Where a held toy is: on the droplet's head (or the wand at its mouth), or in Sprig's hands.
+  function heldPos(t) {
+    if (t.holder === 'bot') return handsPos();
+    if (t.pose === 'mouth') { const Y = b.yaw + b.spin; return [b.x + Math.sin(Y) * (D_RAD * b.scale + 0.06), b.y + SZ * MODEL.height * 0.42 * b.scale, b.z + Math.cos(Y) * (D_RAD * b.scale + 0.06)]; }
+    return [b.x, headTop() + upright[t.kind], b.z];
+  }
+  function dropToy(t) {
+    if (t.state !== 'held') return;
+    const p = heldPos(t);
+    Object.assign(t, { state: 'free', holder: null, pose: null, x: p[0], y: p[1], z: p[2], vx: rnd(-0.3, 0.3), vy: 0.6, vz: rnd(-0.3, 0.3), w: t.kind === 'scope' ? [0, 0, 0] : [rnd(-3, 3), 0, rnd(-3, 3)], R: M4.RY(b.yaw) });
+  }
+  // Get a toy onto the droplet's head: from the box (the lid swings up and it pops out in an arc, caught on its head),
+  // or off the grass (a nudge, and up it goes). Returns 1 once held, 0 while getting it, -1 if it cannot.
+  function fetchToy(a, t) {
+    if (t.state === 'held') return t.holder === 'b' ? 1 : -1;
+    if (t.flyTo === 'b') return a.t - (a.tf || a.t) > 2.5 ? -1 : 0;
+    if (t.state === 'box') {
+      const [fx, fz] = boxFront(D_RAD);
+      if (!a.atBox) { if (toward(a, fx, fz, 0.3)) { a.atBox = true; a.tb = a.t; } return a.t > 20 ? -1 : 0; }
+      b.yawT = Math.atan2(TOYBOX.x - b.x, TOYBOX.z - b.z); boxOpen();
+      if (a.t - a.tb > 0.6 && !b.air && b.crouch <= 0) {   // out it pops, onto its head
+        const from = [TOYBOX.x, CFG.plazaTop + 0.5, TOYBOX.z], to = [b.x, headTop() + upright[t.kind], b.z];
+        Object.assign(t, { state: 'free', x: from[0], y: from[1], z: from[2], R: M4.RY(rnd(0, 6)), w: t.kind === 'scope' ? [0, 2, 0] : [rnd(-3, 3), rnd(-2, 2), rnd(-3, 3)], flyTo: 'b', fromBox: true, flyAt: clock });
+        [t.vx, t.vy, t.vz] = ballistic(from, to, 0.65); b.expr = 3; b.mouthT = 1; a.tf = a.t; a.atBox = false;
+      }
+      return 0;
+    }
+    if (t.state !== 'free' || Math.hypot(t.vx, t.vz) > 0.4) return a.t > 25 ? -1 : 0;
+    if (toward(a, t.x, t.z, D_RAD + t.r + 0.14)) {   // lying on the grass: a nudge with its nose, and up onto its head
+      b.yawT = Math.atan2(t.x - b.x, t.z - b.z);
+      if (!b.air && b.crouch <= 0) { t.flyTo = 'b'; t.flyAt = clock; [t.vx, t.vy, t.vz] = ballistic([t.x, t.y, t.z], [b.x, headTop() + upright[t.kind], b.z], 0.5); t.w = t.kind === 'scope' ? [0, 0, 0] : [rnd(-4, 4), 0, rnd(-4, 4)]; b.svy -= 2; b.expr = 1; a.tf = a.t; }
+    }
+    return a.t > 25 ? -1 : 0;
+  }
+  // The box flings a toy onto the grass beside the droplet (for the ball, which it plays with on the ground).
+  function boxPop(a, t) {
+    const [fx, fz] = boxFront(D_RAD);
+    if (!a.atBox) { if (toward(a, fx, fz, 0.3)) { a.atBox = true; a.tb = a.t; } return a.t > 20 ? -1 : 0; }
+    b.yawT = Math.atan2(TOYBOX.x - b.x, TOYBOX.z - b.z); boxOpen();
+    if (a.t - a.tb < 0.6) return 0;
+    const [ux, uz] = boxFwd(), side = Math.random() < 0.5 ? 1 : -1;
+    let to = [b.x - uz * side * 1.0 + ux * 0.3, b.z + ux * side * 1.0 + uz * 0.3]; to = settle(to[0], to[1], toyObs(t), BOUND_T);
+    const from = [TOYBOX.x, CFG.plazaTop + 0.5, TOYBOX.z];
+    Object.assign(t, { state: 'free', x: from[0], y: from[1], z: from[2], w: [rnd(-3, 3), 0, rnd(-3, 3)], fromBox: true });
+    [t.vx, t.vy, t.vz] = ballistic(from, [to[0], CFG.plazaTop + t.r, to[1]], 0.7); a.atBox = false;
+    return 1;
+  }
+  const pickSpot = (clear = 0.9) => {
+    let s = viewSpot(1.4);
+    for (let k = 0; k < 30; k++) { const c = viewSpot(1.4);
+      if (dropObs().every((o) => Math.hypot(c[0] - o.x, c[1] - o.z) > o.r + clear) && Math.hypot(c[0] - bot.x, c[1] - bot.z) > TOUCH + 0.8) { s = c; break; } }
+    return s;
+  };
+
+  // ---------------- the tower
+  function stackBlock(t) {
+    const p = heldPos(t);
+    Object.assign(t, { state: 'stacked', holder: null, level: tower.n, x: tower.x, z: tower.z, y: CFG.plazaTop + 0.12 + 0.24 * tower.n, fromY: p[1], st0: clock, yaw: rnd(-0.3, 0.3), vx: 0, vy: 0, vz: 0, w: [0, 0, 0] });
+    tower.n++;
+  }
+  function topple(dx, dz, k) {
+    const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+    for (const t of toys) if (t.state === 'stacked') {
+      const L = t.level, sp = k * (0.7 + 0.45 * L);
+      Object.assign(t, { state: 'free', R: M4.RY(t.yaw), vx: dx * sp + rnd(-0.3, 0.3), vy: 0.6 + 0.35 * L, vz: dz * sp + rnd(-0.3, 0.3), w: [dz * (4 + 2 * L) + rnd(-1, 1), rnd(-2, 2), -dx * (4 + 2 * L) + rnd(-1, 1)] });
+    }
+    tower.n = 0; tower.boop = false;
+    addFx(6, tower.x, CFG.plazaTop + 0.3, tower.z, 3, 0.25, 0.2, 0.4, 0.9);
+  }
+
+  // ---------------- the twin: when the droplet splits in two, each half keeps half the water
+  const TWIN_K = Math.cbrt(0.5);
+  const tw = { on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 0, syT: 1, yaw: 0, yawT: 0, expr: 1, mouth: 0.6, scale: 0, scaleT: 0, crouch: 0, pending: null, nav: {}, merging: false, noSep: 0 };
+  twinU = () => [tw.x, tw.y, tw.z, tw.on && b.present ? tw.scale : 0];
+  function twinHop(tx, tz) {
+    if (tw.air || tw.crouch > 0) return false;
+    const obs = dropObs(); [tx, tz] = settle(tx, tz, obs, BOUND_D); [tx, tz] = navStep(tw.x, tw.z, tx, tz, obs, BOUND_D, tw.nav);
+    let dx = tx - tw.x, dz = tz - tw.z; const d = Math.hypot(dx, dz), lim = CFG.maxHop * 0.9; if (d > lim) { dx *= lim / d; dz *= lim / d; }
+    tw.crouch = 0.11; tw.syT = 0.72; tw.pending = { dx, dz }; if (d > 0.05) tw.yawT = Math.atan2(dx, dz);
+    return true;
+  }
+  function twinPhysics(dt) {
+    if (!tw.on) return;
+    tw.scale += (tw.scaleT - tw.scale) * ease1(10, dt);
+    if (tw.crouch > 0) { tw.crouch -= dt; if (tw.crouch <= 0 && tw.pending) { const { dx, dz } = tw.pending, T = CFG.hopTime * 0.9; tw.pending = null; tw.vx = dx / T; tw.vz = dz / T; tw.vy = G * T / 2; tw.air = true; tw.syT = 1; tw.svy += 3; } }
+    if (tw.air) {
+      tw.vy -= G * dt; tw.x += tw.vx * dt; tw.y += tw.vy * dt; tw.z += tw.vz * dt; tw.syT = 1 + clamp(tw.vy * 0.025, -0.12, 0.2);
+      if (tw.y <= CFG.plazaTop && tw.vy < 0) { tw.y = CFG.plazaTop; tw.air = false; tw.svy -= Math.min(7, -tw.vy * 0.45); tw.vx = tw.vz = tw.vy = 0; tw.syT = 1; }
+    } else tw.y = CFG.plazaTop;
+    tw.svy += (-160 * (tw.sy - tw.syT) - 9 * tw.svy) * dt; tw.sy += tw.svy * dt;
+    tw.yaw += wrapA(tw.yawT - tw.yaw) * ease1(7, dt);
+    tw.mouth += ((tw.mouthT ?? 0.6) - tw.mouth) * ease1(12, dt);
+    // The fence and the obstacles, and room for the other half and for Sprig.
+    let [nx, nz] = settle(tw.x, tw.z, dropObs(), BOUND_D);
+    const sep = (ox, oz, R) => { const dx = nx - ox, dz = nz - oz, d = Math.hypot(dx, dz);
+      if (d < R) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; nx = ox + ux * R; nz = oz + uz * R; const vn = tw.vx * ux + tw.vz * uz; if (vn < 0) { tw.vx -= vn * ux; tw.vz -= vn * uz; } } };
+    if (!tw.merging && clock > tw.noSep) sep(b.x, b.z, D_RAD * (b.scale + tw.scale));
+    if (bot.on && !bot.carried) sep(bot.x, bot.z, D_RAD * tw.scale + B_RAD);
+    [tw.x, tw.z] = settle(nx, nz, dropObs(), BOUND_D);
+  }
+  function splitTwins() {
+    Object.assign(tw, { on: true, x: b.x, y: b.y, z: b.z, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 4, syT: 1, yaw: b.yaw, yawT: b.yaw, scale: 0.45, scaleT: TWIN_K, crouch: 0, pending: null, merging: false, noSep: clock + 0.5, expr: 1, mouthT: 1 });
+    b.scaleT = TWIN_K; b.scale = 0.9; b.svy += 4;
+    const rx = cam.right[0], rz = cam.right[2];
+    twinHop(b.x + rx * 1.1, b.z + rz * 1.1); hop(b.x - rx * 1.1, b.z - rz * 1.1);
+    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.4, z: b.z, size: 1.1, dur: 0.4, v: 0 });
+    for (let i = 0; i < 6; i++) addFx2({ kind: 6, v: 2, x: b.x + rnd(-0.2, 0.2), y: CFG.plazaTop + 0.4, z: b.z + rnd(-0.2, 0.2), vx: rnd(-1, 1), vy: rnd(1, 2), vz: rnd(-1, 1), g: 5, size: 0.12, dur: 0.6 });
+    addFx(1, b.x, CFG.plazaTop + 0.6, b.z, 8, 0.4, 0.08, 0.4, 0.8);
+  }
+  function mergeTwins() {
+    if (!tw.on) return;
+    tw.on = false; tw.merging = false; b.scaleT = 1; b.svy += 5;
+    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.5, z: b.z, size: 1.2, dur: 0.4, v: 1 });
+    addFx(1, b.x, CFG.plazaTop + 0.7, b.z, 10, 0.4, 0.08, 0.5, 0.8); addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4);
+  }
+  // Somewhere to run to: a hop away from the chaser, on the plaza, in view, clear of everything.
+  function fleeSpot(rx, rz, cx, cz) {
+    let best = [rx, rz], sc = -1e9; const obs = dropObs();
+    for (let k = 0; k < 12; k++) {
+      const an = k / 12 * Math.PI * 2, x = rx + Math.cos(an) * 1.1, z = rz + Math.sin(an) * 1.1;
+      if (Math.abs(x) > BOUND_D || Math.abs(z) > BOUND_D || obs.some((o) => Math.hypot(x - o.x, z - o.z) < o.r)) continue;
+      const s = Math.hypot(x - cx, z - cz) + (inView(x, z, 0.8) ? 1.5 : 0) - (bot.on ? Math.max(0, 2 - Math.hypot(x - bot.x, z - bot.z)) : 0);
+      if (s > sc) { sc = s; best = [x, z]; }
+    }
+    return best;
+  }
+
+  // ---------------- the snowman
+  const SNOW_SIZES = [0.42, 0.31, 0.21];
+  function snowStack() {   // each ball's centre height, from the bottom, as it is now (melting)
+    const S = snowman, mk = 1 - 0.3 * S.melt, out = []; let y = CFG.plazaTop;
+    S.balls.forEach((bb, i) => { const r = bb.r * mk; y += i === 0 ? r * 0.88 : S.balls[i - 1].r * mk * 0.8 + r * 0.85; out.push(y); });
+    return out;
+  }
+  const shootingStar = () => {
+    const fx = cam.fwd[0], fz = cam.fwd[2], fl = Math.hypot(fx, fz) || 1, rx = cam.right[0], rz = cam.right[2], sd = Math.random() < 0.5 ? 1 : -1;
+    const c = [cam.pos[0] + fx / fl * 55 + rx * rnd(-18, 18), cam.pos[1] + rnd(16, 26), cam.pos[2] + fz / fl * 55 + rz * rnd(-18, 18)];
+    const v = [rx * 28 * sd, -9, rz * 28 * sd];
+    for (let i = 0; i < 16; i++) addFx2({ kind: 1, x: c[0], y: c[1], z: c[2], vx: v[0], vy: v[1], vz: v[2], size: 0.9 * (1 - i / 18), dur: 0.75, t0: clock + i * 0.014 });
+  };
+  const nearestBubble = () => {
+    let best = null, bd = 1e9;
+    for (const f of pet.fx) { if (f.kind !== 9) continue; const age = clock - f.t0; if (age < 0.4 || age > f.dur - 0.1) continue;
+      const p = { f, x: f.x + f.vx * age, y: f.y + f.vy * age - 0.5 * f.g * age * age, z: f.z + f.vz * age, size: f.size };
+      if (p.y > headTop() + 0.7 || Math.abs(p.x) > BOUND_D || Math.abs(p.z) > BOUND_D) continue;
+      const d = Math.hypot(p.x - b.x, p.z - b.z); if (d < bd) { bd = d; best = p; } }
+    return best;
+  };
+
+  // ---------------- the droplet's games
+  // A ball that has come to rest where nothing can get behind it (the fence, a corner, the tree): scoop it out toward (gx, gz).
+  function scoopBall(a, t, gx, gz) {
+    const R = D_RAD + t.r + 0.3, gl = Math.hypot(gx - t.x, gz - t.z) || 1, bx = t.x - (gx - t.x) / gl * R, bz = t.z - (gz - t.z) / gl * R;
+    const [sx, sz] = settle(bx, bz, dropObs(), BOUND_D);
+    if (Math.hypot(sx - bx, sz - bz) < 0.05) return false;   // there is room behind it: kick it normally
+    if (!toward(a, t.x, t.z, D_RAD + t.r + 0.14)) return true;
+    b.yawT = Math.atan2(t.x - b.x, t.z - b.z);
+    if (!b.air && b.crouch <= 0) {
+      const to = settle(t.x + (gx - t.x) / gl * 2.4, t.z + (gz - t.z) / gl * 2.4, toyObs(t), BOUND_T - 0.4);   // up and over its head
+      [t.vx, t.vy, t.vz] = ballistic([t.x, t.y, t.z], [to[0], CFG.plazaTop + t.r, to[1]], 0.95); t.w = [t.vz / t.r, 0, -t.vx / t.r]; t.passB = clock + 1.0;
+      b.svy -= 2.5; b.expr = 1; b.mouthT = 1; t.lastUsed = clock;
+    }
+    return true;
+  }
+  const resetGet = (a) => { a.atBox = false; a.tf = null; };
+  Object.assign(LIB, {
+    kickBall: { start(a) { a.phase = 0; a.kicks = 0; a.want = 5 + Math.floor(rnd(0, 4)); b.expr = 1; b.mouthT = 1; },
+      update(a) {
+        const t = toy('ball'); t.lastUsed = clock;
+        if (a.phase === 0) {
+          if (t.state === 'box') { const r = boxPop(a, t); if (r < 0) return true; if (r === 0) return false; }
+          else if (t.state === 'held') { if (t.holder !== 'b') return true; dropToy(t); }
+          a.phase = 1; return false;
+        }
+        if (t.lastHitBy === 'b' && t.lastHitAt > (a.lastKick || 0) + 0.6) { a.lastKick = t.lastHitAt; a.kicks++; }   // every touch counts
+        if (a.kicks >= a.want || a.t > 40) { b.leanX = 0; b.expr = 1; return true; }
+        const sp = Math.hypot(t.vx, t.vz);
+        if (sp > 0.5 || t.y > CFG.plazaTop + t.r + 0.2) {   // let it roll, and follow it
+          b.yawT = Math.atan2(t.x - b.x, t.z - b.z); b.expr = 1; b.mouthT = 1;
+          if (Math.hypot(t.x - b.x, t.z - b.z) > 2.6) toward(a, t.x, t.z, 2.0); return false; }
+        if (!a.goal) a.goal = pickSpot(0.6);
+        const gx = a.goal[0] - t.x, gz = a.goal[1] - t.z, gl = Math.hypot(gx, gz) || 1;
+        if (gl < 1.2) { a.goal = null; return false; }
+        if (scoopBall(a, t, a.goal[0], a.goal[1])) { a.lined = false; return false; }
+        const R = D_RAD + t.r + 0.3, bx = t.x - gx / gl * R, bz = t.z - gz / gl * R;
+        if (!a.lined) { if (toward(a, bx, bz, 0.25)) { a.lined = true; a.tl = a.t; } return false; }
+        b.yawT = Math.atan2(gx, gz); b.leanX = 0.15; b.expr = 6;
+        if (a.t - a.tl > 0.3 && !b.air && b.crouch <= 0) { hop(t.x + gx / gl * 0.25, t.z + gz / gl * 0.25); a.lined = false; a.goal = null; b.leanX = 0; }   // the hop runs into it: a kick
+        return false; } },
+    ballWithSprig: { start(a) { a.phase = 0; pass.on = false; pass.n = 0; b.expr = 1; b.mouthT = 1; },
+      end() { pass.on = false; },
+      update(a) {
+        const t = toy('ball'); t.lastUsed = clock;
+        if (!bot.on || bot.dead || bot.carried || battle.on) { pass.on = false; return true; }
+        if (a.phase === 0) {   // the ball onto its head, and Sprig to a spot a few metres off
+          const r = fetchToy(a, t); if (r < 0) return true; if (r === 0) return a.t > 30;
+          let s = null; for (let k = 0; k < 40 && !s; k++) { const c = pickSpot(0.5), d = Math.hypot(c[0] - b.x, c[1] - b.z); if (d > 2.6 && d < 4.0) s = c; }
+          if (!s) return true;
+          pass.on = true; pass.spot = s; pass.n = 0; botStart('catchBall'); a.phase = 0.5; a.t1 = a.t; return false;
+        }
+        if (a.phase === 0.5) {   // once Sprig is there: a nod, and the ball is headed over to its hands
+          b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); b.mouthT = 1;
+          if (Math.hypot(bot.x - pass.spot[0], bot.z - pass.spot[1]) > 0.5 && a.t - a.t1 < 12) return false;
+          if (b.air || b.crouch > 0) return false;
+          if (!a.nod) { a.nod = a.t; b.syT = 0.8; return false; }
+          if (a.t - a.nod < 0.3) return false;
+          const p = heldPos(t); b.syT = 1; b.svy += 5;
+          Object.assign(t, { state: 'free', holder: null, pose: null, x: p[0], y: p[1], z: p[2], w: [rnd(-3, 3), 0, rnd(-3, 3)], R: I4(), thrownAt: clock });
+          [t.vx, t.vy, t.vz] = ballistic(p, catchHands(), 1.0); pass.n++; a.phase = 1; return false;
+        }
+        if (pass.n >= 8 || a.t > 45 || !pass.on) { pass.on = false; b.expr = 1; return true; }
+        b.yawT = Math.atan2(bot.x - b.x, bot.z - b.z); b.mouthT = 1;
+        if (t.state === 'held') { a.headed = false; return false; }   // Sprig has it: ready for the throw
+        const top = headTop(), dx = t.x - b.x, dz = t.z - b.z, dh = Math.hypot(dx, dz);
+        if (t.y > CFG.plazaTop + 0.45) {   // coming through the air: jump to meet it, and head it back
+          if (t.vy < 0 && dh < 1.1 && t.y - top < 1.2 && !b.air && b.crouch <= 0 && !a.headed) hop(b.x + dx * 0.6, b.z + dz * 0.6);
+          if (!a.headed && dh < D_RAD + t.r + 0.15 && Math.abs(t.y - t.r - top) < 0.3) {
+            [t.vx, t.vy, t.vz] = ballistic([t.x, t.y, t.z], catchHands(), 1.05); t.lastHitBy = 'b'; t.lastHitAt = clock; t.thrownAt = clock; a.headed = true; pass.n++;
+            addFx(1, t.x, t.y, t.z, 4, 0.1, 0.07, 0.3, 0.5); b.expr = 1; b.svy -= 2; }
+          return false;
+        }
+        a.headed = false;
+        const sp = Math.hypot(t.vx, t.vz);
+        if (nearSpot(t) || sp > 0.5) return false;   // rolling, or Sprig's to pick up
+        // on the grass near it: a kick along the ground to Sprig
+        if (scoopBall(a, t, bot.x, bot.z)) { a.lined = false; return false; }
+        const gx = bot.x - t.x, gz = bot.z - t.z, gl = Math.hypot(gx, gz) || 1, R = D_RAD + t.r + 0.3;
+        if (!a.lined) { if (toward(a, t.x - gx / gl * R, t.z - gz / gl * R, 0.25)) { a.lined = true; a.tl = a.t; } return false; }
+        b.yawT = Math.atan2(gx, gz);
+        if (a.t - a.tl > 0.3 && !b.air && b.crouch <= 0) { hop(t.x + gx / gl * 0.25, t.z + gz / gl * 0.25); a.lined = false; pass.n++; }
+        return false; } },
+    buildTower: { start(a) { a.phase = 0; a.i = 0; const s = pickSpot(1.0); tower.x = s[0]; tower.z = s[1]; tower.n = 0; tower.boop = false; b.expr = 1;
+        for (const t of toys) if (t.kind === 'block' && t.state === 'stacked') { t.state = 'free'; t.R = M4.RY(t.yaw); } },
+      end() { tower.boop = false; },
+      update(a) {
+        for (const t of toys) if (t.kind === 'block') t.lastUsed = clock;
+        if (a.phase === 0) {
+          if (a.i >= 4) { a.phase = 2; a.t1 = a.t; return false; }
+          const t = toy('block' + a.i);
+          const r = fetchToy(a, t);
+          if (r < 0) { a.i++; resetGet(a); return false; }
+          if (r === 0) return a.t > 90;
+          const ax = b.x - tower.x, az = b.z - tower.z, al = Math.hypot(ax, az) || 1;
+          if (!toward(a, tower.x + ax / al * (D_RAD + 0.42), tower.z + az / al * (D_RAD + 0.42), 0.22)) return false;
+          b.yawT = Math.atan2(tower.x - b.x, tower.z - b.z);
+          if (b.air || b.crouch > 0) return false;
+          b.svy += 2.5; stackBlock(t); a.i++; resetGet(a);   // up on its tiptoes, and on it goes
+          addFx(1, tower.x, CFG.plazaTop + 0.24 * tower.n, tower.z, 3, 0.1, 0.06, 0.3, 0.5);
+          return false;
+        }
+        if (a.phase === 2) {   // admire it
+          b.expr = 1; b.mouthT = 1; b.yawT = faceCamera();
+          if (a.t - a.t1 > 0.3 && a.t - a.t1 < 0.32) addFx(0, tower.x, CFG.plazaTop + 1.1, tower.z, 3, 0.2, 0.14, 0.8, 1.4);
+          if (a.t - a.t1 > 2.2) { a.phase = 3; a.t1 = a.t; } return false;
+        }
+        if (a.phase === 3) {   // back up a little...
+          if (!a.back) { const ax = b.x - tower.x, az = b.z - tower.z, al = Math.hypot(ax, az) || 1; a.back = settle(tower.x + ax / al * 1.6, tower.z + az / al * 1.6, dropObs(), BOUND_D); }
+          if (toward(a, a.back[0], a.back[1], 0.3) || a.t - a.t1 > 6) { a.phase = 4; a.t1 = a.t; } return false;
+        }
+        if (a.phase === 4) {   // ...and boop!
+          tower.boop = true; b.expr = 6; b.leanX = 0.2; b.yawT = Math.atan2(tower.x - b.x, tower.z - b.z);
+          if (tower.n > 0 && !b.air && b.crouch <= 0 && a.t - a.t1 > 0.6) hop(tower.x, tower.z);
+          if (tower.n === 0) { a.phase = 5; a.t1 = a.t; b.leanX = 0; b.expr = 1; b.mouthT = 1; }
+          return a.t - a.t1 > 6;
+        }
+        if (a.t - a.t1 < 0.05) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 2, 0.2, 0.13, 0.9, 1.3);
+        return a.t - a.t1 > 1.8; } },
+    spinTop: { start(a) { a.phase = 0; b.expr = 1; },
+      update(a, dt) {
+        const t = toy('top'); t.lastUsed = clock;
+        if (a.phase === 0) { const r = fetchToy(a, t); if (r < 0) return true; if (r === 0) return a.t > 30; a.phase = 1; a.spot = pickSpot(1.0); return false; }
+        if (a.phase === 1) {
+          if (!toward(a, a.spot[0], a.spot[1], 0.35) && a.t < 40) return false;
+          if (b.air || b.crouch > 0) return false;
+          const Y = b.yaw, fx = Math.sin(Y), fz = Math.cos(Y);   // down it goes, spinning, a little in front
+          let [x, z] = settle(b.x + fx * (D_RAD + 0.4), b.z + fz * (D_RAD + 0.4), toyObs(t), BOUND_T);
+          Object.assign(t, { state: 'spin', holder: null, x, z, y: CFG.plazaTop, spin: 50, ang: 0, prec: 0, tilt: 0.04, dir: rnd(0, 6.28), vx: 0, vy: 0, vz: 0 });
+          b.svy += 2; a.phase = 2; a.t1 = a.t; return false;
+        }
+        if (a.phase === 2) {   // spin along with it, then watch it wobble
+          b.expr = 1; b.mouthT = 1;
+          if (a.t - a.t1 < 1.4) b.spin += dt * 11; else { b.spin -= wrapA(b.spin) * ease1(5, dt); b.yawT = Math.atan2(t.x - b.x, t.z - b.z); b.leanZ = t.tilt * 0.5 * Math.sin(t.prec); }
+          if (t.state !== 'spin') { a.phase = 3; a.t1 = a.t; b.expr = 3; b.leanZ = 0; }
+          return a.t > 60;
+        }
+        b.spin -= wrapA(b.spin) * ease1(5, dt);
+        if (a.t - a.t1 > 0.6) { b.expr = 1; b.mouthT = 1; if (a.t - a.t1 < 0.65) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 2, 0.2, 0.13, 0.9, 1.3); }
+        return a.t - a.t1 > 2.0; } },
+    bubbles: { start(a) { a.phase = 0; },
+      end() { const t = toy('wand'); if (t.state === 'held' && t.holder === 'b') dropToy(t); },
+      update(a, dt) {
+        const t = toy('wand'); t.lastUsed = clock;
+        if (a.phase === 0) { const r = fetchToy(a, t); if (r < 0) return true; if (r === 0) return a.t > 30;
+          t.pose = 'mouth'; a.phase = 1; a.t1 = a.t; b.yawT = faceCamera() + rnd(-0.8, 0.8); return false; }
+        if (a.phase === 1) {   // a big breath in... and blow
+          const k = (a.t - a.t1) % 1.7;
+          if (k < 0.75) { b.syT = 1.12; b.expr = 0; b.mouthT = 0.15; }
+          else { b.syT = 0.92; b.mouthT = 0.7; b.expr = 1;
+            if (Math.random() < dt * 10) { const Y = b.yaw + b.spin, fx = Math.sin(Y), fz = Math.cos(Y), p = heldPos(t);
+              addFx2({ kind: 9, x: p[0] + fx * 0.22, y: p[1] + 0.12, z: p[2] + fz * 0.22, vx: fx * rnd(0.5, 1.0) + rnd(-0.25, 0.25) + 0.12, vy: rnd(0.25, 0.5), vz: fz * rnd(0.5, 1.0) + rnd(-0.25, 0.25), g: 0.16, size: rnd(0.07, 0.13), dur: rnd(4.5, 6.5) }); } }
+          if (a.t - a.t1 > 1.7 * 4) { a.phase = 2; a.t1 = a.t; b.syT = 1; dropToy(t); }
+          return false;
+        }
+        // chase the bubbles and pop them
+        const bb = nearestBubble();
+        if (!bb || a.t - a.t1 > 10) { b.expr = 1; return true; }
+        b.expr = 6; b.mouthT = 0.8;
+        if (Math.hypot(bb.x - b.x, bb.z - b.z) > 0.3) toward(a, bb.x, bb.z, 0.25); else if (!b.air && b.crouch <= 0) hop(b.x, b.z);
+        if (Math.hypot(bb.x - b.x, bb.z - b.z) < D_RAD + bb.size && Math.abs(bb.y - headTop()) < 0.25 + bb.size) {
+          bb.f.dur = clock - bb.f.t0; addFx(1, bb.x, bb.y, bb.z, 4, 0.05, 0.06, 0.2, 0.4); }
+        return false; } },
+    stargaze: { start(a) { a.phase = 0; a.stars = 0; },
+      update(a, dt) {
+        const t = toy('scope'); t.lastUsed = clock;
+        if (a.phase === 0) { const r = fetchToy(a, t); if (r < 0) return true; if (r === 0) return a.t > 30; a.phase = 1; a.spot = pickSpot(1.0); return false; }
+        const md = sky.moonUp > 0.3 ? sky.moon : cam.fwd, aim = Math.atan2(md[0], md[2]);
+        if (a.phase === 1) {
+          if (!toward(a, a.spot[0], a.spot[1], 0.35) && a.t < 40) return false;
+          if (b.air || b.crouch > 0) return false;
+          const fx = Math.sin(aim), fz = Math.cos(aim);   // set it up pointing at the sky, and stand behind it
+          const [x, z] = settle(b.x + fx * (D_RAD + 0.2), b.z + fz * (D_RAD + 0.2), toyObs(t), BOUND_T);
+          Object.assign(t, { state: 'free', holder: null, x, z, y: CFG.plazaTop, vx: 0, vy: 0, vz: 0, w: [0, 0, 0], R: M4.RY(aim) });
+          a.phase = 2; a.t1 = a.t; a.next = a.t + 2.5; return false;
+        }
+        b.yawT = aim; b.leanX = -0.14; b.gazeTV = 0.85; b.mouthT = 0.6; b.expr = a.t < (a.wow || 0) ? 1 : 3;
+        if (a.t > a.next && a.stars < 3) { shootingStar(); a.stars++; a.next = a.t + rnd(3, 4.5); a.wow = a.t + 1.8;
+          addFx(3, b.x, b.y + 1.3 * SZ, b.z, 1, 0, 0.4, 0.35, 1.0); addFx(0, b.x, b.y + 1.2 * SZ, b.z, 2, 0.2, 0.13, 0.9, 1.3); }
+        if (a.stars >= 3 && a.t > a.next - 1.5) { b.leanX = 0; return true; }
+        return false; } },
+    bellySlide: { start(a) {
+        a.phase = 0; const obs = dropObs();
+        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.9 && inView(x, z, 0.7));
+        for (let k = 0; k < 40 && !a.p && pats.length; k++) {
+          const [x, z, r] = pats[Math.floor(Math.random() * pats.length)], an = rnd(0, 6.28), dx = Math.cos(an), dz = Math.sin(an);
+          const s = [x - dx * (r + 1.3), z - dz * (r + 1.3)], e = [x + dx * (r + 0.6), z + dz * (r + 0.6)];
+          if (Math.max(Math.abs(s[0]), Math.abs(s[1]), Math.abs(e[0]), Math.abs(e[1])) < BOUND_D && !obs.some((o) => segHits(s[0], s[1], e[0], e[1], o)) && obs.every((o) => Math.hypot(s[0] - o.x, s[1] - o.z) > o.r)) a.p = { s, dx, dz };
+        } },
+      update(a, dt) {
+        if (!a.p) return true;
+        const p = a.p;
+        if (a.phase === 0) { if (toward(a, p.s[0], p.s[1], 0.3)) { a.phase = 1; a.t1 = a.t; a.runs = 0; } return a.t > 15; }
+        if (a.phase === 1) {   // a wiggle, a run-up...
+          b.yawT = Math.atan2(p.dx, p.dz); b.expr = 6; b.mouthT = 1;
+          if (a.t - a.t1 > 0.6 && !b.air && b.crouch <= 0) { if (a.runs < 2) { a.runs++; hop(b.x + p.dx * 0.8, b.z + p.dz * 0.8); } else { a.phase = 2; a.v = 3.4; b.expr = 1; } }
+          return false;
+        }
+        if (a.phase === 2) {   // ...flop! and away it slides on its tummy
+          b.syT = 0.62; b.leanX = 0.42; b.yawT = Math.atan2(p.dx, p.dz);
+          const onSnow = SNOW_PATCHES.some(([x, z, r]) => Math.hypot(b.x - x, b.z - z) < r * 0.95);
+          a.v *= Math.exp(-dt * (onSnow ? 0.5 : 3.5));
+          const wx = b.x + p.dx * a.v * dt, wz = b.z + p.dz * a.v * dt, [nx, nz] = settle(wx, wz, dropObs(), BOUND_D);
+          if (Math.hypot(nx - wx, nz - wz) > 1e-3) a.v *= 0.2;   // bumped into something: it stops
+          if (bot.on && Math.hypot(nx - bot.x, nz - bot.z) < TOUCH + 0.1) a.v = 0;   // never into Sprig
+          else { b.x = nx; b.z = nz; }
+          if (onSnow && Math.random() < dt * 16) addFx2({ kind: 6, v: 1, x: b.x - p.dx * 0.3 + rnd(-0.15, 0.15), y: CFG.plazaTop + 0.06, z: b.z - p.dz * 0.3 + rnd(-0.15, 0.15), vy: 0.4, size: 0.15, dur: 0.7 });
+          if (a.v < 0.35) { a.phase = 3; a.t1 = a.t; b.syT = 1; b.leanX = 0; b.svy += 5; }
+          return false;
+        }
+        b.expr = 1; b.mouthT = 1; b.yawT = faceCamera();
+        if (a.t - a.t1 > 0.3 && a.t - a.t1 < 0.32) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 2, 0.2, 0.13, 0.9, 1.3);
+        return a.t - a.t1 > 1.6; } },
+    buildSnowman: { start(a) {
+        a.phase = 0; a.k = 0; const obs = dropObs();
+        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.95 && inView(x, z, 0.7) && Math.max(Math.abs(x), Math.abs(z)) < BOUND_D - 2.0
+          && obs.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + 2.0) && Math.hypot(x - NEST.x, z - NEST.z) > NEST.r + 2.2);
+        if (snowman || !pats.length) { a.none = true; return; }
+        const [x, z] = pats[Math.floor(Math.random() * pats.length)];
+        snowman = { x, z, foot: 0.1, stage: 0, balls: [], melt: 0, rolling: null, flying: null, faceK: 0, yaw: Math.atan2(cam.pos[0] - x, cam.pos[2] - z) }; },
+      end() { if (snowman) { snowman.rolling = null; snowman.flying = null; if (!snowman.balls.length) snowman = null; } },
+      update(a, dt) {
+        if (a.none || !snowman) return true;
+        const S = snowman, top = CFG.plazaTop;
+        if (a.phase === 0) {   // roll a snowball round and round; it grows as it picks up snow
+          if (!S.rolling && !a.there0) { const ax = b.x - S.x, az = b.z - S.z, al = Math.hypot(ax, az) || 1, L = a.k === 0 ? 1.0 : S.balls[0].r + D_RAD + 0.55;
+            if (!toward(a, S.x + ax / al * L, S.z + az / al * L, 0.3)) return a.t > 60; a.there0 = true; }
+          if (!S.rolling) { const f = [Math.sin(b.yaw), Math.cos(b.yaw)]; S.rolling = { r: 0.1, x: b.x + f[0] * (D_RAD + 0.1), z: b.z + f[1] * (D_RAD + 0.1), R: I4() }; a.ang = Math.atan2(b.z - S.z, b.x - S.x); }
+          const rb = S.rolling, Y = b.yaw, f = [Math.sin(Y), Math.cos(Y)];
+          const px = b.x + f[0] * (D_RAD + rb.r), pz = b.z + f[1] * (D_RAD + rb.r), mx = px - rb.x, mz = pz - rb.z, mv = Math.hypot(mx, mz);
+          if (mv > 1e-4) { rb.R = M4.mul(rotAxis([mz, 0, -mx], mv / rb.r), rb.R); ortho(rb.R); }   // it rolls where it is pushed
+          const snowy = SNOW_PATCHES.some(([x, z, r]) => Math.hypot(px - x, pz - z) < r);
+          rb.x = px; rb.z = pz; rb.r = Math.min(SNOW_SIZES[a.k], rb.r + Math.min(mv, 0.2) * (snowy ? 0.03 : 0.015));
+          if (rb.r < SNOW_SIZES[a.k] - 0.004) {
+            const L = a.k === 0 ? 1.0 : S.balls[0].r + D_RAD + 0.55;
+            if (!b.air && b.crouch <= 0) { a.ang += 0.5; hop(S.x + Math.cos(a.ang) * L, S.z + Math.sin(a.ang) * L); }
+            if (mv > 0.002 && Math.random() < 0.4) addFx2({ kind: 6, v: 1, x: rb.x, y: top + 0.05, z: rb.z, vy: 0.3, size: 0.12, dur: 0.6 });
+            b.expr = 5; b.mouthT = 0.3; return a.t > 120;
+          }
+          a.phase = 1; a.t1 = a.t; return false;
+        }
+        if (a.phase === 1) {
+          const rb = S.rolling;
+          if (a.k === 0) {   // the base: right where it stopped
+            S.balls.push({ r: rb.r, R: rb.R }); S.x = rb.x; S.z = rb.z; S.foot = rb.r; S.stage = 1; S.rolling = null;
+            S.yaw = Math.atan2(cam.pos[0] - S.x, cam.pos[2] - S.z);
+            addFx(6, S.x, top + 0.1, S.z, 3, 0.3, 0.2, 0.3, 0.8); a.k = 1; a.phase = 0; a.there0 = false; return false;
+          }
+          // a squash, a jump... and up it goes, onto the stack
+          b.yawT = Math.atan2(S.x - b.x, S.z - b.z);
+          if (a.t - a.t1 < 0.45) { b.syT = 0.72; b.expr = 5; return false; }
+          if (!S.flying) {
+            b.syT = 1; b.svy += 6; if (!b.air && b.crouch <= 0) hop(b.x, b.z);
+            const ys = snowStack(), yTop = ys[ys.length - 1] + S.balls[S.balls.length - 1].r * (1 - 0.3 * S.melt) * 0.8 + rb.r * 0.85;
+            S.flying = { r: rb.r, R: rb.R, from: [rb.x, top + rb.r, rb.z], to: [S.x, yTop, S.z], t0: clock, T: 0.75 }; S.rolling = null; return false;
+          }
+          if (clock - S.flying.t0 >= S.flying.T) {
+            S.balls.push({ r: S.flying.r, R: S.flying.R }); S.flying = null; S.stage = S.balls.length; S.wob = clock;
+            addFx(6, S.x, snowStack()[S.balls.length - 1], S.z, 2, 0.15, 0.15, 0.2, 0.6); b.expr = 1;
+            if (S.balls.length < 3) { a.k++; a.phase = 0; a.there0 = false; } else { a.phase = 2; a.t1 = a.t; a.pops = 0; }
+          }
+          return false;
+        }
+        if (a.phase === 2) {   // a face, a hat and twig arms: three boops
+          const fx = Math.sin(S.yaw), fz = Math.cos(S.yaw), ex = S.x + fx * (S.foot + D_RAD + 0.35), ez = S.z + fz * (S.foot + D_RAD + 0.35);
+          if (!a.there) { if (toward(a, ex, ez, 0.3) || a.t - a.t1 > 8) { a.there = true; a.t2 = a.t; } return false; }
+          b.yawT = Math.atan2(S.x - b.x, S.z - b.z); b.expr = 6;
+          if (a.t - a.t2 > 0.5 * (a.pops + 1) && !b.air && b.crouch <= 0) { a.pops++; hop(b.x, b.z); const ys = snowStack();
+            addFx(1, S.x + fx * 0.2, ys[Math.min(2, a.pops - 1)] + 0.1, S.z + fz * 0.2, 6, 0.2, 0.08, 0.3, 0.6); }
+          S.faceK = Math.min(1, a.pops / 3);
+          if (a.pops >= 3 && a.t - a.t2 > 2.0) { S.stage = 4; a.phase = 3; a.t1 = a.t; b.yawT = faceCamera(); }
+          return false;
+        }
+        b.expr = 1; b.mouthT = 1;
+        if (a.t - a.t1 < 0.03) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4);
+        return a.t - a.t1 > 2.2; } },
+    twins: { start(a) { a.phase = 0; a.tags = 0; b.expr = 5; b.mouthT = 0.3; b.yawT = faceCamera(); },
+      end() { mergeTwins(); },
+      update(a, dt) {
+        const rr = D_RAD * TWIN_K;
+        if (a.phase === 0) {   // it squashes wide, wobbles... and pops in two
+          b.syT = 0.68; b.leanZ = 0.07 * Math.sin(a.t * 32);
+          if (a.t > 1.0) { b.leanZ = 0; b.syT = 1; splitTwins(); a.phase = 1; a.t1 = a.t; a.chaser = Math.random() < 0.5 ? 'b' : 'tw'; a.pause = a.t + 1.0; }
+          return false;
+        }
+        if (a.phase === 1) {   // tag! the chaser chases, the runner runs, and a touch swaps them
+          if (a.t > a.pause) {
+            const chB = a.chaser === 'b', cx = chB ? b.x : tw.x, cz = chB ? b.z : tw.z, rx = chB ? tw.x : b.x, rz = chB ? tw.z : b.z, flee = fleeSpot(rx, rz, cx, cz);
+            a.wb = (a.wb || 0) - dt; a.wt = (a.wt || 0) - dt;
+            const ux = rx - cx, uz = rz - cz, ul = Math.hypot(ux, uz) || 1, sx = rx - ux / ul * 2 * rr, sz = rz - uz / ul * 2 * rr;   // to just touching
+            if (!b.air && b.crouch <= 0 && a.wb <= 0) { if (chB) hop(sx, sz); else hop(flee[0], flee[1]); a.wb = chB ? rnd(0.05, 0.15) : rnd(0.15, 0.35); }
+            if (!tw.air && tw.crouch <= 0 && a.wt <= 0) { if (chB) twinHop(flee[0], flee[1]); else twinHop(sx, sz); a.wt = chB ? rnd(0.15, 0.35) : rnd(0.05, 0.15); }
+            b.expr = chB ? 6 : 3; tw.expr = chB ? 3 : 6; b.mouthT = 1; tw.mouthT = 1;
+            if (Math.hypot(tw.x - b.x, tw.z - b.z) < 2 * rr + 0.35) {
+              addFx(3, rx, CFG.plazaTop + SZ, rz, 1, 0, 0.3, 0.3, 0.8); addFx(1, (b.x + tw.x) / 2, CFG.plazaTop + 0.5, (b.z + tw.z) / 2, 6, 0.2, 0.07, 0.4, 0.6);
+              a.chaser = chB ? 'tw' : 'b'; a.tags++; a.pause = a.t + 1.3; b.expr = 1; tw.expr = 1;
+            }
+          } else { b.yawT = Math.atan2(tw.x - b.x, tw.z - b.z); tw.yawT = Math.atan2(b.x - tw.x, b.z - tw.z); }
+          if (a.tags >= 5 || a.t - a.t1 > 18) { a.phase = 2; a.t1 = a.t; tw.merging = true; }
+          return false;
+        }
+        if (a.phase === 2) {   // back together: the twin hops into it, and they are one again
+          b.expr = 1; tw.expr = 1; b.yawT = Math.atan2(tw.x - b.x, tw.z - b.z);
+          if (tw.on && !tw.air && tw.crouch <= 0) twinHop(b.x, b.z);
+          if (tw.on && Math.hypot(tw.x - b.x, tw.z - b.z) < rr * 0.9) { mergeTwins(); a.phase = 3; a.t1 = a.t; }
+          if (a.t - a.t1 > 10) { mergeTwins(); a.phase = 3; a.t1 = a.t; }
+          return false;
+        }
+        b.expr = 1; b.mouthT = 1; b.yawT = faceCamera();
+        return a.t - a.t1 > 1.4; } },
+  });
+
+  // ---------------- Sprig: playing catch, and tidying up
+  const pass = { on: false, n: 0, spot: null };
+  const nearSpot = (t) => pass.spot && Math.hypot(t.x - pass.spot[0], t.z - pass.spot[1]) < 3.0;   // Sprig's to fetch
+  BOT.catchBall = { start(a) { a.hold = -9; },
+    update(a) {
+      if (!pass.on) return true;
+      const t = toy('ball'), H = handsPos();
+      happyEyes();
+      if (t.state === 'held' && t.holder === 'bot') {   // back to its spot, then throw
+        bot.look = [b.x, b.z];
+        if (!botGo(pass.spot[0], pass.spot[1], 1.4)) { for (const m of bot.arms) { m.pT = 0.75; m.rT = 0.08; } a.hold = a.t; return false; }
+        if (a.t - a.hold > 0.9) {   // and throw! arms up
+          Object.assign(t, { state: 'free', holder: null, x: H[0], y: H[1], z: H[2], w: [rnd(-3, 3), 0, rnd(-3, 3)], thrownAt: clock });
+          [t.vx, t.vy, t.vz] = ballistic(H, [b.x, headTop() + t.r + 0.05, b.z], 1.05); pass.n++; beep(Math.random());
+          for (const m of bot.arms) { m.pT = 2.3; m.rT = 0.1; }
+        } else for (const m of bot.arms) { m.pT = 0.75; m.rT = 0.08; }   // a little hug of the ball
+        return false;
+      }
+      if (t.state !== 'free') { botGo(pass.spot[0], pass.spot[1], 1.4); bot.look = [b.x, b.z]; return false; }
+      if (clock - (t.thrownAt || -9) > 0.5 && Math.hypot(t.x - H[0], t.y - H[1], t.z - H[2]) < 0.5) { t.state = 'held'; t.holder = 'bot'; t.vx = t.vy = t.vz = 0; a.hold = a.t; beep(1); bot.bow = 0; return false; }   // caught
+      const low = t.y < CFG.plazaTop + 0.35, slow = Math.hypot(t.vx, t.vz) < 1.0;
+      if (low && slow && nearSpot(t)) {   // it stopped nearby: go and get it
+        bot.look = [t.x, t.z];
+        const dx = bot.x - t.x, dz = bot.z - t.z, dl = Math.hypot(dx, dz) || 1, R = B_RAD + t.r + 0.12;
+        const [gx, gz] = settle(t.x + dx / dl * R, t.z + dz / dl * R, botObs(), BOUND_B);
+        botGo(gx, gz, 1.6);
+        if (dl < R + 0.25) { bot.bow = 0.4; for (const m of bot.arms) { m.pT = 0.5; m.rT = 0.1; }
+          if (a.t - (a.bend || (a.bend = a.t)) > 0.35) { t.state = 'held'; t.holder = 'bot'; t.vx = t.vy = t.vz = 0; a.hold = a.t; a.bend = 0; beep(1); bot.bow = 0; } }
+        return false;
+      }
+      a.bend = 0; bot.bow = 0;
+      botGo(pass.spot[0], pass.spot[1], 1.4); bot.look = [t.x, t.z];
+      if (a.t - a.hold > 1.4) for (const m of bot.arms) { m.pT = 1.0; m.rT = 0.28; }   // ready to catch
+      return false; } };
+  const tidyable = (t) => clock - t.lastUsed > 20 && !t.flyTo && !t.intoBox && ((t.state === 'free' && Math.hypot(t.vx, t.vz) < 0.1 && t.y < CFG.plazaTop + 0.5) || (t.state === 'stacked' && t.level === tower.n - 1));
+  const toysToTidy = () => toys.filter(tidyable);
+  BOT.tidy = { start(a) { a.phase = 0; },
+    end() {},
+    update(a) {
+      if (a.phase === 0) {
+        const list = toysToTidy(); if (!list.length || playing()) return true;
+        list.sort((p, q) => (p.state === 'stacked' ? -1 : 0) - (q.state === 'stacked' ? -1 : 0) || Math.hypot(p.x - bot.x, p.z - bot.z) - Math.hypot(q.x - bot.x, q.z - bot.z));
+        a.toy = list[0]; a.phase = 1; a.t1 = a.t; return false;
+      }
+      const t = a.toy;
+      if (a.phase === 1) {   // over to it
+        if (!tidyable(t)) { a.phase = 0; return false; }
+        const dx = bot.x - t.x, dz = bot.z - t.z, dl = Math.hypot(dx, dz) || 1, R = B_RAD + t.r + 0.15;
+        bot.look = [t.x, t.z];
+        const [gx, gz] = settle(t.x + dx / dl * R, t.z + dz / dl * R, botObs(), BOUND_B);
+        if (botGo(gx, gz, 1.5) || dl < R + 0.1) { a.phase = 2; a.t1 = a.t; }
+        return a.t - a.t1 > 20;
+      }
+      if (a.phase === 2) {   // bend, and pick it up
+        bot.look = [t.x, t.z]; bot.bow = 0.35; for (const m of bot.arms) { m.pT = 1.1; m.rT = 0.15; }
+        if (a.t - a.t1 > 0.5) {
+          if (!tidyable(t) && t.state !== 'stacked') { a.phase = 0; bot.bow = 0; return false; }
+          if (t.state === 'stacked') tower.n = Math.max(0, tower.n - 1);
+          Object.assign(t, { state: 'held', holder: 'bot', pose: null, vx: 0, vy: 0, vz: 0, w: [0, 0, 0], R: I4() }); beep(1); a.phase = 3; a.t1 = a.t; bot.bow = 0;
+        }
+        return false;
+      }
+      if (a.phase === 3) {   // carry it to the box
+        for (const m of bot.arms) { m.pT = 0.95; m.rT = 0.1; }
+        const [fx, fz] = boxFront(B_RAD); bot.look = [TOYBOX.x, TOYBOX.z];
+        if (Math.hypot(bot.x - TOYBOX.x, bot.z - TOYBOX.z) < 2.2) boxOpen();
+        if (botGo(fx, fz, 1.3)) { a.phase = 4; a.t1 = a.t; }
+        return a.t - a.t1 > 25;
+      }
+      boxOpen(); bot.look = [TOYBOX.x, TOYBOX.z];   // and in it goes
+      if (a.t - a.t1 > 0.4 && t.state === 'held') { const H = handsPos();
+        Object.assign(t, { state: 'free', holder: null, x: H[0], y: H[1], z: H[2], intoBox: true, w: [rnd(-3, 3), rnd(-3, 3), rnd(-3, 3)] });
+        [t.vx, t.vy, t.vz] = ballistic(H, [TOYBOX.x, CFG.plazaTop + 0.3, TOYBOX.z], 0.5); for (const m of bot.arms) m.pT = 1.7; }
+      if (t.state === 'box') { a.phase = 0; beep(0.5); }
+      return a.t - a.t1 > 3; } };
+
+  // ---------------- toy physics, each frame
+  function toyStep(t, dt) {
+    const D = TOYDEF[t.kind], top = CFG.plazaTop;
+    if (t.state === 'spin') {   // a spinning top: slows, wobbles wider, wanders in loops, and falls
+      t.spin *= Math.exp(-0.1 * dt); t.ang += t.spin * dt;
+      const k = clamp(1 - (t.spin - 9) / 38, 0, 1); t.tilt = 0.04 + 0.55 * k * k; t.prec += dt * (1.5 + 7 * k);
+      t.dir += dt * 0.8; const sp = 0.15 + 0.3 * k;
+      t.vx += (Math.cos(t.dir) * sp - t.vx) * ease1(2, dt); t.vz += (Math.sin(t.dir) * sp - t.vz) * ease1(2, dt);
+      t.x += t.vx * dt; t.z += t.vz * dt; t.y = top;
+      const [nx, nz] = settle(t.x, t.z, toyObs(t), BOUND_T); if (nx !== t.x || nz !== t.z) { t.dir += Math.PI * 0.8; t.x = nx; t.z = nz; }
+      if (t.spin < 9) {   // over it goes: from here on it is a falling body
+        const R = M4.mul(M4.RY(t.prec), M4.mul(M4.RZ(t.tilt), M4.RY(t.ang)));
+        t.R = R; t.x += R[4] * 0.135; t.y = top + R[5] * 0.135; t.z += R[6] * 0.135;
+        const hx = Math.cos(t.prec), hz = -Math.sin(t.prec);   // the axis it tips about
+        t.w = [hx * -3.5 + R[4] * t.spin * 0.3, R[5] * t.spin * 0.3, hz * -3.5 + R[6] * t.spin * 0.3]; t.vy = 0; t.state = 'free';
+      }
+      return;
+    }
+    t.vy -= 9.8 * dt; t.x += t.vx * dt; t.y += t.vy * dt; t.z += t.vz * dt;
+    if (t.flyTo === 'b') {   // caught on its head
+      const tgt = [b.x, headTop() + upright[t.kind], b.z];
+      if (t.vy < 0 && Math.hypot(t.x - tgt[0], t.y - tgt[1], t.z - tgt[2]) < 0.32) { Object.assign(t, { state: 'held', holder: 'b', flyTo: null, fromBox: false, vx: 0, vy: 0, vz: 0, w: [0, 0, 0], R: I4() }); b.svy -= 2.5; return; }
+      if (clock - t.flyAt > 1.6) t.flyTo = null;
+    }
+    if (t.intoBox && t.vy < 0 && t.y < top + 0.4 && Math.hypot(t.x - TOYBOX.x, t.z - TOYBOX.z) < TOYBOX.r) {   // into the box
+      Object.assign(t, { state: 'box', intoBox: false, x: TOYBOX.x, z: TOYBOX.z, vx: 0, vy: 0, vz: 0, w: [0, 0, 0], R: I4() });
+      addFx(1, TOYBOX.x, top + 0.5, TOYBOX.z, 3, 0.15, 0.06, 0.3, 0.5); return;
+    }
+    const floor = top + support(t);
+    let ground = false;
+    if (t.y <= floor) {
+      t.y = floor;
+      if (t.vy < -0.9) { t.vy = -t.vy * D.rest; if (t.kind !== 'ball') t.w = t.w.map((v) => v * 0.5 + rnd(-1.5, 1.5)); }
+      else { t.vy = 0; ground = true; }
+    }
+    if (ground) {
+      const k = Math.exp(-D.fr * dt); t.vx *= k; t.vz *= k;
+      if (t.kind === 'ball') t.w = [t.vz / t.r, 0, -t.vx / t.r];   // rolling, not sliding
+      else { t.w = t.w.map((v) => v * Math.exp(-dt * 7)); align(t, dt); }
+      const lip = BOUND_T - 0.45;   // the plaza's edge has a slight lip: nothing comes to rest against the fence
+      if (Math.abs(t.x) > lip) t.vx -= Math.sign(t.x) * 2.2 * dt; if (Math.abs(t.z) > lip) t.vz -= Math.sign(t.z) * 2.2 * dt;
+      if (Math.hypot(t.vx, t.vz) < 0.03) t.vx = t.vz = 0;
+    }
+    const wl = Math.hypot(...t.w); if (wl > 1e-4) { t.R = M4.mul(rotAxis(t.w, wl * dt), t.R); ortho(t.R); }
+    if (t.fromBox && Math.hypot(t.x - TOYBOX.x, t.z - TOYBOX.z) > TOYBOX.r + t.r + 0.05) t.fromBox = false;
+    const [nx, nz] = settle(t.x, t.z, toyObs(t), BOUND_T);   // the fence and the obstacles: it bounces off them
+    if (nx !== t.x || nz !== t.z) {
+      const ex = nx - t.x, ez = nz - t.z, el = Math.hypot(ex, ez) || 1, vn = (t.vx * ex + t.vz * ez) / el;
+      if (vn < 0) { const e = 1 + Math.max(D.rest, 0.3) * 0.8; t.vx -= e * vn * ex / el; t.vz -= e * vn * ez / el; }
+      t.x = nx; t.z = nz;
+    }
+  }
+  // The droplet, its twin and Sprig shove toys they bump into (they are much heavier), and toys knock each other.
+  function pushToys() {
+    const movers = [];
+    if (b.present && !b.carried) movers.push({ who: 'b', x: b.x, z: b.z, y0: b.y, y1: headTop(), r: D_RAD * b.scale, vx: b.air ? b.vx : 0, vz: b.air ? b.vz : 0, vy: b.air ? b.vy : 0 });
+    if (tw.on) movers.push({ who: 'tw', x: tw.x, z: tw.z, y0: tw.y, y1: tw.y + SZ * MODEL.height * tw.scale, r: D_RAD * tw.scale, vx: tw.air ? tw.vx : 0, vz: tw.air ? tw.vz : 0, vy: tw.air ? tw.vy : 0 });
+    if (bot.on && !bot.carried) movers.push({ who: 'bot', x: bot.x, z: bot.z, y0: bot.y, y1: bot.y + 1.45, r: B_RAD, vx: bot.vx, vz: bot.vz, vy: 0 });
+    const loose = toys.filter((t) => t.state === 'free' || t.state === 'spin');
+    for (const t of loose) for (const m of movers) {
+      if (t.flyTo === m.who || t.intoBox || (m.who === 'bot' && pass.on && t.id === 'ball') || (m.who === 'b' && clock < (t.passB || 0))) continue;
+      if (t.y - t.r > m.y1 || t.y + t.r < m.y0) continue;
+      const dx = t.x - m.x, dz = t.z - m.z, d = Math.hypot(dx, dz), R = m.r + t.r;
+      if (d >= R) continue;
+      const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+      [t.x, t.z] = settle(m.x + nx * R, m.z + nz * R, toyObs(t), BOUND_T);
+      const mvn = m.vx * nx + m.vz * nz, tvn = t.vx * nx + t.vz * nz, want = Math.min(Math.max(mvn * (t.kind === 'ball' ? 1.0 : 0.6), 0), 2.6) + 0.3;
+      if (tvn < want) { t.vx += (want - tvn) * nx; t.vz += (want - tvn) * nz; if (t.kind === 'ball' && mvn > 0.5) t.vy = Math.max(t.vy, 0.8); }
+      if (m.vy > 1 && t.y > m.y1 - 0.15) t.vy = Math.max(t.vy, m.vy * 0.8 + 1);   // bumped from below: up it goes
+      t.lastHitBy = m.who; t.lastHitAt = clock;
+    }
+    for (let i = 0; i < loose.length; i++) for (let j = i + 1; j < loose.length; j++) {
+      const p = loose[i], q = loose[j], flat = p.y < CFG.plazaTop + support(p) + 0.05 && q.y < CFG.plazaTop + support(q) + 0.05;   // two on the grass push sideways only
+      const dx = q.x - p.x, dy = flat ? 0 : q.y - p.y, dz = q.z - p.z, d = Math.hypot(dx, dy, dz), R = p.r + q.r;
+      if (d >= R || d < 1e-5) continue;
+      const nx = dx / d, ny = dy / d, nz = dz / d, ov = (R - d) / 2;
+      p.x -= nx * ov; p.y -= ny * ov * 0.5; p.z -= nz * ov; q.x += nx * ov; q.y += ny * ov * 0.5; q.z += nz * ov;
+      [p.x, p.z] = settle(p.x, p.z, toyObs(p), BOUND_T); [q.x, q.z] = settle(q.x, q.z, toyObs(q), BOUND_T);
+      const rv = (q.vx - p.vx) * nx + (q.vy - p.vy) * ny + (q.vz - p.vz) * nz;
+      if (rv < 0) { const j2 = -(1.5) * rv / 2; p.vx -= j2 * nx; p.vy -= j2 * ny; p.vz -= j2 * nz; q.vx += j2 * nx; q.vy += j2 * ny; q.vz += j2 * nz; }
+    }
+    // The tower falls if anything bumps it hard enough (or the droplet boops it).
+    if (tower.n > 0) {
+      for (const m of movers) { const d = Math.hypot(m.x - tower.x, m.z - tower.z);
+        if (d < m.r + 0.17 && (m.who !== 'b' || b.air || tower.boop)) { topple(tower.x - m.x, tower.z - m.z, m.who === 'bot' ? 0.6 : 1.0); if (m.who === 'b') { b.expr = 1; b.mouthT = 1; } break; } }
+      for (const t of loose) if (tower.n > 0 && Math.hypot(t.x - tower.x, t.z - tower.z) < t.r + 0.17 && t.y < CFG.plazaTop + 0.24 * tower.n && Math.hypot(t.vx, t.vz) > 1.2) topple(t.vx, t.vz, 0.8);
+    }
+  }
+  function worldPhysics(dt) {
+    if (!b.present) return;
+    for (const t of toys) if (t.state === 'free' || t.state === 'spin') toyStep(t, dt);
+    pushToys();
+    twinPhysics(dt);
+    // The toy box's lid: a sprung hinge, with a little bounce when it shuts.
+    const want = clock < (TOYBOX.openUntil || 0) ? 1.9 : 0;
+    TOYBOX.lidV = (TOYBOX.lidV || 0) + (60 * (want - (TOYBOX.lid || 0)) - 7 * TOYBOX.lidV) * dt; TOYBOX.lid = (TOYBOX.lid || 0) + TOYBOX.lidV * dt;
+    if (TOYBOX.lid < 0) { TOYBOX.lid = 0; TOYBOX.lidV = -TOYBOX.lidV * 0.3; }
+    // The snowman melts in the sun (not at night), and is gone when it has.
+    if (snowman && !(b.act && b.act.name === 'buildSnowman')) {
+      const per = period(); snowman.melt += dt * (per === 'day' ? 1 / 1500 : per === 'morning' || per === 'evening' ? 1 / 3000 : 0);
+      if (snowman.melt >= 1) { addFx(6, snowman.x, CFG.plazaTop + 0.3, snowman.z, 4, 0.3, 0.25, 0.3, 1.0); snowman = null; }
+      else snowman.foot = snowman.balls.length ? snowman.balls[0].r * (1 - 0.3 * snowman.melt) : 0.1;
+    }
+    b.scale += (b.scaleT - b.scale) * ease1(10, dt);
+    if (TOYBOX.aimed !== true && cam.pos) { TOYBOX.yaw = Math.atan2(cam.pos[0] - TOYBOX.x, cam.pos[2] - TOYBOX.z); TOYBOX.aimed = true; }
+  }
+  // Everything here that is drawn as a part: the box and lid, loose and held toys, the snowman.
+  function worldParts(out) {
+    if (!b.present) return;
+    const top = CFG.plazaTop, base = M4.mul(M4.T(TOYBOX.x, top, TOYBOX.z), M4.RY(TOYBOX.yaw));
+    out.push(['toyBox', base], ['boxLid', M4.mul(base, M4.mul(M4.T(0, 0.44, -0.34), M4.RX(-(TOYBOX.lid || 0))))]);
+    for (const t of toys) {
+      if (t.state === 'box') continue;
+      let M;
+      if (t.state === 'held') {
+        const p = heldPos(t);
+        if (t.holder === 'bot') M = M4.mul(M4.T(...p), M4.RY(bot.yaw + bot.spin));
+        else if (t.pose === 'mouth') M = M4.mul(M4.T(...p), M4.mul(M4.RY(b.yaw + b.spin), M4.RX(1.15)));
+        else M = M4.mul(M4.T(...p), M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS * 0.8), M4.RX(b.lxS * 0.8))));
+      } else if (t.state === 'stacked') {
+        const k = clamp((clock - t.st0) / 0.25, 0, 1), y = t.fromY + (t.y - t.fromY) * (1 - (1 - k) * (1 - k)), wob = 0.07 * Math.sin((clock - t.st0) * 13) * Math.exp(-(clock - t.st0) * 3);
+        M = M4.mul(M4.T(t.x, y, t.z), M4.mul(M4.RY(t.yaw), M4.RZ(wob)));
+      } else if (t.state === 'spin') {
+        M = M4.mul(M4.T(t.x, top, t.z), M4.mul(M4.RY(t.prec), M4.mul(M4.RZ(t.tilt), M4.mul(M4.RY(t.ang), M4.T(0, 0.135, 0)))));
+      } else M = M4.mul(M4.T(t.x, t.y, t.z), t.R);
+      out.push([t.mesh, M]);
+    }
+    const S = snowman;
+    if (S) {
+      const mk = 1 - 0.3 * S.melt, ys = snowStack(), wob = S.wob ? 0.06 * Math.sin((clock - S.wob) * 14) * Math.exp(-(clock - S.wob) * 4) : 0;
+      S.balls.forEach((bb, i) => { const r = bb.r * mk; out.push(['snowBall', M4.mul(M4.T(S.x, ys[i], S.z), M4.mul(M4.RZ(i ? wob : 0), M4.mul(bb.R, M4.S(r, r * (1 - 0.15 * S.melt), r))))]); });
+      if (S.rolling) { const rb = S.rolling; out.push(['snowBall', M4.mul(M4.T(rb.x, top + rb.r * 0.95, rb.z), M4.mul(rb.R, M4.S(rb.r, rb.r, rb.r)))]); }
+      if (S.flying) { const f = S.flying, u = clamp((clock - f.t0) / f.T, 0, 1), x = f.from[0] + (f.to[0] - f.from[0]) * u, z = f.from[2] + (f.to[2] - f.from[2]) * u;
+        const y = f.from[1] + (f.to[1] - f.from[1]) * u + Math.sin(u * Math.PI) * 1.0; out.push(['snowBall', M4.mul(M4.T(x, y, z), M4.mul(M4.RX(u * 4), M4.S(f.r, f.r, f.r)))]); }
+      if (S.balls.length === 3 && S.faceK > 0) {
+        const k = S.faceK, rH = S.balls[2].r * mk, rM = S.balls[1].r * mk;
+        out.push(['snowFace', M4.mul(M4.T(S.x, ys[2], S.z), M4.mul(M4.RY(S.yaw), M4.mul(M4.RZ(wob), M4.S(rH * k, rH * k, rH * k))))]);
+        for (const sd of [1, -1]) out.push(['twig', M4.mul(M4.T(S.x, ys[1], S.z), M4.mul(M4.RY(S.yaw + (sd < 0 ? Math.PI : 0)), M4.mul(M4.T(rM * 0.85, 0.06, 0), M4.S(0.55 * k, 0.55 * k, 0.55 * k))))]);
+      }
+    }
   }
 
   // ---------------- battles: a friendly sparring match, five moves each, one turn at a time
@@ -3023,14 +4163,14 @@ async function main() {
   }
   // A lightning strike: the droplet hides behind the helper, who turns to face it.
   onStrike = () => {
-    if (!b.present || b.air || battle.on || !b.act || ['eat', 'petted', 'goto', 'nap', 'wakeUp', 'hide', 'chase'].includes(b.act.name)) return;
+    if (!b.present || b.air || battle.on || !b.act || ['eat', 'petted', 'goto', 'nap', 'wakeUp', 'hide', 'chase', 'carried', 'lookUp'].includes(b.act.name) || b.carried) return;
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop') };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue };   // for trying animations
 
   // ---------------- frame
-  const su = new Float32Array(140);
+  const su = new Float32Array(148);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
   // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
@@ -3063,6 +4203,7 @@ async function main() {
     physics(dt);
     botPhysics(dt);
     collide();
+    worldPhysics(dt);
 
     // Droplet transform: base at (x, y, z); yaw, lean, squash-stretch, size.
     // Freeze slowly toward the hour's level; frozen, it wobbles less.
@@ -3075,7 +4216,7 @@ async function main() {
     b.exprK = Math.min(1, b.exprK + dt / 0.16);
     const sx = 1 / Math.sqrt(Math.max(syR, 0.3));
     const R = M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS), M4.RX(b.lxS)));
-    const model = M4.mul(M4.T(b.x, b.y + b.hover, b.z), M4.mul(R, M4.S(SZ * sx, SZ * syR, SZ * sx)));
+    const model = M4.mul(M4.T(b.x, b.y + b.hover, b.z), M4.mul(R, M4.S(SZ * sx * b.scale, SZ * syR * b.scale, SZ * sx * b.scale)));
     const nrm = M4.mul(R, M4.S(1 / sx, 1 / syR, 1 / sx));
     su.set(cam.vp, 0); su.set(model, 16); su.set(nrm, 32);
     su.set([...cam.pos, clock], 48);
@@ -3095,6 +4236,8 @@ async function main() {
       su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
       su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, 0], 132); }
     su.set([bot.x, bot.y, bot.z, !bot.on ? 0 : bot.armor > 0.5 && !bot.dead ? 10 + wrapA(bot.yaw + bot.spin + bot.headYaw) : 2], 136);
+    su.set(twinU(), 140);
+    su.set([drone.x, drone.y, drone.z, drone.on && b.present ? 1 : 0], 144);
     device.queue.writeBuffer(sceneU, 0, su);
 
     const enc = device.createCommandEncoder();
@@ -3106,6 +4249,15 @@ async function main() {
     if (b.present) { sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length);
       sp.setPipeline(grassPipe); sp.setVertexBuffer(0, tuftV); sp.draw(9, tuftN); }
     if (b.present && !flickering('d')) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
+    if (b.present && tw.on) {   // the twin: the same droplet, drawn again with its own place, size and face
+      const tsy = 1 + (tw.sy - 1) * (1 - 0.45 * b.freeze), tsx = 1 / Math.sqrt(Math.max(tsy, 0.3)), k = SZ * tw.scale, R2 = M4.RY(tw.yaw);
+      su2.set(su);
+      su2.set(M4.mul(M4.T(tw.x, tw.y, tw.z), M4.mul(R2, M4.S(k * tsx, k * tsy, k * tsx))), 16); su2.set(M4.mul(R2, M4.S(1 / tsx, 1 / tsy, 1 / tsx)), 32);
+      su2.set([tw.x, tw.y, tw.z, Math.max(0, tw.y - CFG.plazaTop)], 68);
+      su2[73] = tw.expr; su2[83] = tw.expr; su2[87] = 1; su2[98] = tw.mouth;
+      device.queue.writeBuffer(sceneU2, 0, su2);
+      sp.setBindGroup(0, sceneBg2); sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); sp.setBindGroup(0, sceneBg);
+    }
     // Icebergs ride the swell at their centres.
     CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));
     device.queue.writeBuffer(iceInstBuf, 0, iceInst);
@@ -3124,13 +4276,13 @@ async function main() {
         foodInst.set([f.x, f.y, f.z, 0.24 * k, f.spin, 1, 0, 0], m++ * 8); }
       if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
       // The helper, a carried or fired peppermint, and the droplet's horns: one matrix each.
-      const parts = partsThisFrame(model).slice(0, 24);
+      const parts = partsThisFrame(model).slice(0, 64);
       if (parts.length) {
         parts.forEach(([, M], k) => partInst.set(M, k * 16));
         device.queue.writeBuffer(partIB, 0, partInst, 0, parts.length * 16);
         sp.setPipeline(partPipe); sp.setVertexBuffer(1, partIB);
         parts.forEach(([kind], k) => {
-          const [vb, n] = kind === 'battery' ? [battV, battN] : kind === 'wing' ? [wingV, wingN] : kind === 'horn' ? [hornV, hornN] : kind === 'mint' ? [foodV, foodM.length / 11] : [botV[kind], botM[kind].length / 11];
+          const [vb, n] = kind === 'battery' ? [battV, battN] : kind === 'wing' ? [wingV, wingN] : kind === 'horn' ? [hornV, hornN] : kind === 'mint' ? [foodV, foodM.length / 11] : xtraV[kind] || [botV[kind], botM[kind].length / 11];
           sp.setVertexBuffer(0, vb); sp.draw(n, 1, 0, k);
         });
       }

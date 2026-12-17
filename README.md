@@ -2,7 +2,7 @@
 
 **Default scene: the 3D ocean** (`web/ocean.js`). A checker plaza floats in a GPU ocean of 48 Gerstner
 waves. Their amplitudes are equal-slope across wavelengths from 70 m to 0.6 m, and their speeds
-follow deep-water dispersion, ω² = gk. The shading uses Schlick Fresnel sky reflection,
+follow deep-water dispersion, ω² = gk, slowed to 80% for a calmer sea. The shading uses Schlick Fresnel sky reflection,
 subsurface-lit crests, sun glitter, foam where the waves fold (the Jacobian) and along the plaza,
 and distance fog. A jelly droplet lives on the plaza. It moves by ballistic hops with a
 squash-and-stretch spring, and its animation library is: idle, wander, lookAround, dance, spin, nap
@@ -50,13 +50,14 @@ from the droplet and its helper as they pass.
 
 **Stats bar.** A frosted bar along the top of the droplet's screen, under the menu bar, is always
 open. It shows the droplet's age and what it is doing; meters for Mood, Food, Health, Energy and
-Clean; what Sprig is doing and its battery; and Feed, Pet, Clean and Battle buttons. During a
-battle a second line shows both sides' HP and each move as it is used. It turns dark at night. The
-menu-bar droplet icon still shows hunger, mood and mess, with Feed, Pet, Clean Up and Battle!, and
-has Droplet Style and Helper Style submenus.
+Clean; and what Sprig is doing and its battery. It has no buttons: the simulation runs on its
+own. During a battle a second line shows both sides' HP and each move as it is used. It turns dark
+at night. The menu-bar droplet icon still shows hunger, mood and mess, with Feed, Pet, Clean Up and
+Battle!, and has Droplet Style and Helper Style submenus, for when you do want to step in.
 
 **Care.** Feeding drops a peppermint that it hops onto and eats. Some 12 to 35 minutes later it
-poops, and the mess sours its mood until it is cleaned up. It empties from full to starving in
+poops, and the mess sours its mood until it is cleaned up. A poop always lands somewhere Sprig can
+reach and you can see: never in the nest, under the tree, on the charging pad or by the toy box. It empties from full to starving in
 about 4 hours. Energy drains over about 25 minutes awake and fills again with sleep in the nest.
 Health drifts toward how well it is cared for: fed, clean and rested. Age counts from when it
 first hatched. A click on the bare desktop of its screen sends it hopping to that spot, and a click
@@ -78,7 +79,44 @@ and they never pass through each other or push each other about: each has a roun
 steers around the droplet and floats aside when the droplet is about to land near it, and the
 droplet hops around Sprig. If Sprig's battery dies before it reaches the station, it slumps on the
 grass with its eyes off; the droplet notices, hops over, and lobs it a little battery that bonks
-it awake, and Sprig thanks it with a spin, beeps and hearts before going to charge.
+it awake, and Sprig thanks it with a spin, beeps and hearts before going to charge. Sprig budgets
+its battery for the walk home, so it sets off to charge earlier when it is far from the station,
+and it plans its route around the tree, the nest, the toy box and anything else in the way.
+
+**Rescue drone.** If Sprig has lain flat for about 18 seconds with nobody to help (the droplet
+asleep, say), or either character has been trying to get somewhere for 9 to 10 seconds and gone
+nowhere, a little white rescue drone flies in from over the sea. It hovers overhead, lowers a cable
+with a three-pronged claw, grabs the character, climbs, carries it across (swinging gently on the
+cable, with a shadow beneath it) and sets it down: Sprig on its charging pad, where it looks up and
+waves thanks, or the droplet back in view. The droplet stops to watch it go by.
+
+**The fence.** An invisible fence keeps both characters and all the toys on the plaza. Hops,
+slides and knocks stop at it, and the plaza's edge has a slight lip, so a rolling toy never comes to
+rest against it.
+
+**Toys and games.** A red toy chest stands at the left of the plaza, holding a ball, four
+building blocks, a spinning top, a bubble wand and a little telescope. The lid swings up when a toy
+is taken out, and a toy pops out in an arc and lands on the droplet's head. Toys are proper little
+bodies: they fall, bounce, roll, tumble onto a face or a side, knock into each other, and get shoved
+by whoever bumps them. Between naps the droplet plays:
+
+- **Kick the ball**, chasing it round the plaza; it scoops it out of corners with its nose.
+- **Catch with Sprig**: it heads the ball over to Sprig, who catches it, hugs it, and lobs it back
+  onto the droplet's head; Sprig walks over to pick up a ball that stops near it.
+- **Build a tower** of the four blocks, admire it, back up, and boop it over.
+- **Spin the top**, spinning along with it, then watching it wobble wider and fall.
+- **Blow bubbles** from the wand, then chase and pop them.
+- **Stargaze** at dusk and at night: it sets up the telescope toward the moon and watches for
+  shooting stars.
+- **Belly slide** across a snow patch after a run-up.
+- **Build a snowman**: it rolls three snowballs that grow as they pick up snow, heaves the middle
+  and the head up onto the stack, and boops on a face, a hat and twig arms. The snowman stands for
+  hours and melts slowly in the sun.
+- **Twins**: it squashes, wobbles, and splits into two smaller droplets, each with half the water,
+  which play tag until they hop back together.
+
+Sprig tidies up afterwards, carrying each toy left lying about back to the chest once nobody has
+played with it for a while. It also knocks a tower over if it bumps it.
 
 **Defence mode.** On patrol and on guard Sprig transforms: its elf hat folds away under a helmet
 with a crest, an amber visor bar lights up, shoulder plates and a round shield come out. The shield is solid: it swings on its grip as Sprig
