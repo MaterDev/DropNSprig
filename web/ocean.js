@@ -365,7 +365,7 @@ fn snowAt(p : vec2f) -> f32 {
   var nightLight = (vec3f(1.0, 0.86, 0.62) * pool * 0.34 + vec3f(0.45, 0.8, 0.9) * rim * 0.22) * S.deepC.w;
   // The helper's own faint glow, and in guard mode a searchlight sweeping the grass where it looks.
   let bd2 = i.wp.xz - S.bot.xz;
-  nightLight += vec3f(0.45, 1.0, 0.8) * 0.12 * botOn * exp(-dot(bd2, bd2) / 0.6) * S.deepC.w;
+  nightLight += vec3f(0.45, 1.0, 0.8) * 0.24 * botOn * exp(-dot(bd2, bd2) / 0.7) * S.deepC.w;
   if (S.bot.w > 5.0) {
     let ga = S.bot.w - 10.0; let gdir = vec2f(sin(ga), cos(ga));
     let along = dot(bd2, gdir); let across = abs(dot(bd2, vec2f(-gdir.y, gdir.x)));
@@ -527,7 +527,7 @@ fn faceE(lp : vec3f, expr : f32) -> vec4f {
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
   let lantern = S.orbs.w * (0.75 + 0.25 * sin(S.cam.w * 2.1)) * (0.45 + 0.55 * S.deepC.w);   // Glowing: lit from inside, breathing
-  return vec4f(fogged(col, i.wp) * (1.0 - 0.3 * lantern) + S.colorA.xyz * (0.24 * S.deepC.w + 0.85 * lantern), 1.0);   // a faint glow of its own in the dark
+  return vec4f(fogged(col, i.wp) * (1.0 + 0.15 * lantern) + S.colorA.xyz * (0.24 * S.deepC.w + 0.45 * lantern), 1.0);   // a faint glow of its own in the dark
 }
 `;
 
@@ -599,6 +599,13 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   col += vec3f(1.0, 0.97, 0.9) * pow(max(dot(n, Hh), 0.0), 80.0) * 0.6 * gloss;
   let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
   col = mix(col, skyQ(reflect(-V, n), false), F * 0.35 * gloss);
+  // Sprig, at night, glows faintly from inside with a mint rim, as the droplet does, so it is easy to find in the dark.
+  if (S.bot.w > 1.0) {
+    let bc = i.wp - vec3f(S.bot.x, S.bot.y + 0.45, S.bot.z);
+    let inBot = 1.0 - smoothstep(0.5, 0.8, length(bc * vec3f(1.0, 0.7, 1.0)));
+    let rim = pow(1.0 - max(dot(n, V), 0.0), 2.5);
+    col += (base * 0.75 + vec3f(0.12, 0.2, 0.16) + vec3f(0.45, 1.0, 0.8) * rim * 0.8) * inBot * S.deepC.w;
+  }
   // Extra haze so the far layers read as soft silhouettes.
   let dist = length(i.wp - S.cam.xyz);
   col = mix(col, S.hor.xyz / max(S.sunC.w, 0.05), (1.0 - exp(-dist * 0.006)) * 0.55);
@@ -657,7 +664,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   col *= 0.75 + 0.35 * max(L.y, 0.0) + 0.1 * i.t;
   // At night: the warm pool around the droplet, and the helper's glow and searchlight, as on the ground.
   let bd = i.wp.xz - S.blob.xz; let rd = i.wp.xz - S.bot.xz;
-  var nl = vec3f(1.0, 0.86, 0.62) * exp(-dot(bd, bd) / 7.0) * 0.34 + vec3f(0.45, 1.0, 0.8) * 0.12 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(rd, rd) / 0.6);
+  var nl = vec3f(1.0, 0.86, 0.62) * exp(-dot(bd, bd) / 7.0) * 0.34 + vec3f(0.45, 1.0, 0.8) * 0.24 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(rd, rd) / 0.7);
   if (S.bot.w > 5.0) {
     let ga = S.bot.w - 10.0; let gdir = vec2f(sin(ga), cos(ga));
     let along = dot(rd, gdir); let across = abs(dot(rd, vec2f(-gdir.y, gdir.x)));
@@ -1380,7 +1387,7 @@ function formMeshes() {
     for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; f.blob([Math.cos(a) * 0.032, 0.125, Math.sin(a) * 0.032], [0.026, 0.009, 0.026], pc, [-1, 0], 8, 5); }
     f.blob([0, 0.132, 0], [0.016, 0.012, 0.016], [1.0, 0.82, 0.25], [-1, 0], 8, 5); o['flower' + n] = F(f); });
   // The emote bead: a little bead of water that floats over its head, and the shapes it turns into.
-  const bead = meshKit(); bead.blob([0, 0, 0], [0.06, 0.06, 0.06], [0.72, 0.9, 1.0], [-3, 0], 14, 10); bead.blob([-0.018, 0.022, 0.04], [0.016, 0.012, 0.01], [1, 1, 1], [-2, 0], 8, 5); o.bead = F(bead);
+  const bead = meshKit(); bead.blob([0, 0, 0], [0.06, 0.06, 0.06], [0.62, 0.86, 1.0], [-2, 0], 14, 10); bead.blob([-0.018, 0.022, 0.04], [0.016, 0.012, 0.01], [1, 1, 1], [-2, 0], 8, 5); o.bead = F(bead);
   const heart = meshKit(), pink = [1.0, 0.42, 0.6];
   heart.blob([-0.033, 0.02, 0], [0.042, 0.042, 0.03], pink, [-2, 0], 12, 8); heart.blob([0.033, 0.02, 0], [0.042, 0.042, 0.03], pink, [-2, 0], 12, 8);
   heart.tube([[0, 0.02, 0], [0, -0.075, 0]], [0.06, 0.004], pink, [-2, 0], 12); o.beadHeart = F(heart);
@@ -2048,6 +2055,12 @@ async function main() {
       const gy = groundAt(b.x, b.z, clock);
       b.y += (gy - b.y) * (1 - Math.exp(-dt * (b.swim ? 6 : 30)));   // buoyant bob when swimming
     }
+    // Sprig's corner: eased out at walking pace, never snapped.
+    if (inChargeZone(b.x, b.z) && !b.carried) {
+      const dx = b.x - STATION.x, dz = b.z - STATION.z, d = Math.hypot(dx, dz) || 1, out = Math.min(CHARGE_ZONE - d, 1.6 * dt);
+      b.x += dx / d * out; b.z += dz / d * out;
+      const vn = (b.vx * dx + b.vz * dz) / d; if (vn < 0) { b.vx -= vn * dx / d; b.vz -= vn * dz / d; }
+    }
     // The invisible fence (and the obstacles): whatever pushed it, it ends up on the plaza and outside them.
     if (!b.allowWater && !b.carried) {
       const [nx, nz] = settle(b.x, b.z, dropObs(), BOUND_D);
@@ -2512,7 +2525,7 @@ async function main() {
     const S = window.STYLES && window.STYLES[kind];
     if (!S || !S[key]) return false;
     if (kind === 'droplet') { STYLE.d = key; buildWing(); } else { STYLE.h = key; buildBot(); }
-    if (!quiet) { savePet(); addFx(1, kind === 'droplet' ? b.x : bot.x, (kind === 'droplet' ? b.y + 0.6 * SZ : bot.y + 0.6), kind === 'droplet' ? b.z : bot.z, 10, 0.5, 0.14, 0.6, 1.0); }
+    if (!quiet) { savePet(); addFx(1, kind === 'droplet' ? b.x : bot.x, (kind === 'droplet' ? b.y + 0.6 * SZ : bot.y + 0.41 * BS), kind === 'droplet' ? b.z : bot.z, 10, 0.5, 0.14, 0.6, 1.0); }
     return true;
   }
   window.setStyle = setStyle;
@@ -2551,9 +2564,13 @@ async function main() {
     else if (['petted', 'snuggle', 'relieved', 'giggle'].includes(an) || F.wings > 0.4 || (b.mani && clock - b.maniAt < 3)) sh = 'beadHeart';
     if (sh !== bead.shape) { bead.shape = sh; bead.pop = 1; }
     bead.pop = Math.max(0, bead.pop - dt * 1.6);
-    const tx = b.x, ty = headTop() + (F.halo > 0.3 ? 0.5 : 0.3) + 0.1 * F.sugar + 0.025 * Math.sin(clock * 2.2), tz = b.z;
+    const tip = tipTop(), lift = (F.halo > 0.3 ? 0.5 : 0.3) + 0.15 * F.rainbow + 0.1 * F.sugar;
+    const tx = tip[0], ty = tip[1] + lift * b.scale + 0.025 * Math.sin(clock * 2.2), tz = tip[2];
     if (!bead.init || b.carried) { Object.assign(bead, { x: tx, y: ty, z: tz, vx: 0, vy: 0, vz: 0, init: true }); return; }
     for (const [p, v, t] of [['x', 'vx', tx], ['y', 'vy', ty], ['z', 'vz', tz]]) { bead[v] += (70 * (t - bead[p]) - 9 * bead[v]) * dt; bead[p] += bead[v] * dt; }
+    // It is solid: it bumps off the top of the head instead of sinking into it, and never trails far behind.
+    const floor = tip[1] + 0.16 * b.scale; if (bead.y < floor) { bead.y = floor; if (bead.vy < 0) bead.vy = -bead.vy * 0.3; }
+    const hx = bead.x - tip[0], hz = bead.z - tip[2], hl = Math.hypot(hx, hz), lim = 0.22 * b.scale; if (hl > lim) { bead.x = tip[0] + hx / hl * lim; bead.z = tip[2] + hz / hl * lim; bead.vx *= 0.5; bead.vz *= 0.5; }
   }
   function beadParts(out) {
     if (asleep() && !(b.act && b.act.name === 'wakeUp')) return;   // it rests too while it sleeps
@@ -2598,15 +2615,24 @@ async function main() {
     for (let i = flowers.length - 1; i >= 0; i--) if (clock - flowers[i].t0 > flowers[i].life) flowers.splice(i, 1);
   }
   function maniParts(out) {
-    const F = b.form, top = headTop(), R = mouthFrame(), at = (lx, ly, lz) => [b.x + R[0] * lx + R[4] * ly + R[8] * lz, b.y + b.hover + R[1] * lx + R[5] * ly + R[9] * lz, b.z + R[2] * lx + R[6] * ly + R[10] * lz];
-    const H = top - b.y - b.hover;   // its height just now (squash and stretch included)
-    if (F.halo > 0.02) { const k = F.halo; out.push(['halo', M4.mul(M4.T(b.x, top + 0.2 + 0.03 * Math.sin(clock * 2.3), b.z), M4.mul(M4.RX(0.18 * Math.sin(clock * 0.9)), M4.S(k, k, k)))]); }
-    if (F.frost > 0.02) { const k = F.frost; out.push(['crown', M4.mul(M4.T(...at(0, H * 0.88, 0)), M4.mul(R, M4.S(1.4 * k * b.scale, 1.4 * k * b.scale, 1.4 * k * b.scale)))]); }
-    if (F.sugar > 0.02) {   // springy: they lag behind the body's squash and sway
-      const k = 1.7 * F.sugar * b.scale, sw = clamp(b.svy * 0.03, -0.5, 0.5);
-      for (const sd of [1, -1]) out.push(['antenna', M4.mul(M4.T(...at(0.1 * sd * b.scale, H * 0.86, 0.02)), M4.mul(R, M4.mul(M4.RZ(sd * (0.35 + sw) + 0.12 * Math.sin(clock * 6 + sd)), M4.mul(M4.RX(0.25 * Math.sin(clock * 4.3)), M4.S(sd * k, k, k)))))]);
+    const F = b.form, M = bodyModel(), H = MODEL.height, tip = axisP(M, H), fwd = [M[8], M[9], M[10]], bob = 0.03 * Math.sin(clock * 2.3);
+    if (F.halo > 0.02) { const k = F.halo * b.scale; out.push(['halo', M4.mul(M4.T(tip[0], tip[1] + 0.2 * b.scale + bob, tip[2]), M4.mul(M4.RX(0.18 * Math.sin(clock * 0.9)), M4.S(k, k, k)))]); }
+    if (F.frost > 0.02) {   // the crown rests where the head is just wide enough for it, tilted with the curl of the tip
+      const k = 1.4 * F.frost * b.scale, ringR = 0.11 * k, sxw = Math.hypot(M[0], M[1], M[2]);
+      let y = H; while (y > 0.5 * H && dropR(y) * sxw < ringR * 0.9) y -= 0.005;
+      const o = axisP(M, y), up = sub3(axisP(M, Math.min(H, y + 0.03)), axisP(M, y - 0.03));
+      out.push(['crown', M4.mul(frameAt(o, up, fwd), M4.S(k, k, k))]);
     }
-    if (F.rainbow > 0.02) { const k = F.rainbow, cy = Math.atan2(cam.pos[0] - b.x, cam.pos[2] - b.z); out.push(['rainbow', M4.mul(M4.T(b.x, top + 0.06, b.z), M4.mul(M4.RY(cy), M4.S(k * 1.2, k * 1.2, k * 1.2)))]); }
+    if (F.sugar > 0.02) {   // rooted in its skin a little either side of the top, springing about as it hops
+      const k = 1.7 * F.sugar * b.scale, sw = clamp(b.svy * 0.03, -0.5, 0.5), y = 0.8 * H;
+      for (const sd of [1, -1]) {
+        const a = sd * 0.9, root = surfP(M, a, y, 0.92), n = norm(sub3(surfP(M, a, y, 1.3), surfP(M, a, y, 1.0))), up = norm(sub3(surfP(M, a, y + 0.03), surfP(M, a, y - 0.03)));
+        const dir = [up[0] * 0.75 + n[0] * 0.5, up[1] * 0.75 + n[1] * 0.5, up[2] * 0.75 + n[2] * 0.5];
+        out.push(['antenna', M4.mul(frameAt(root, dir, fwd), M4.mul(M4.RZ(sd * (0.15 + sw) + 0.12 * Math.sin(clock * 6 + sd)), M4.mul(M4.RX(0.25 * Math.sin(clock * 4.3)), M4.S(sd * k, k, k))))]);
+      }
+    }
+    if (F.rainbow > 0.02) { const k = F.rainbow * b.scale, cy = Math.atan2(cam.pos[0] - tip[0], cam.pos[2] - tip[2]);
+      out.push(['rainbow', M4.mul(M4.T(tip[0], tip[1] + 0.1 * b.scale, tip[2]), M4.mul(M4.RY(cy), M4.S(k * 1.2, k * 1.2, k * 1.2)))]); }
     if (F.glow > 0.02) for (let i = 0; i < 7; i++) {
       const a = clock * (0.6 + i * 0.13) + i * 1.3, r = 0.5 + 0.18 * Math.sin(clock * 0.7 + i), y = b.y + (0.3 + 0.5 * (0.5 + 0.5 * Math.sin(clock * 0.9 + i * 2))) * SZ, k = F.glow * (0.7 + 0.3 * Math.sin(clock * 7 + i * 3));
       out.push(['firefly', M4.mul(M4.T(b.x + Math.cos(a) * r, y, b.z + Math.sin(a) * r), M4.S(k, k, k))]);
@@ -2731,7 +2757,7 @@ async function main() {
   };
 
   // ---------------- Sprig, the robot helper
-  const BS = 1.45;   // the helper's size
+  const BS = 0.97;   // the helper's size (everything about it, reach, hands, battles, collision, is scaled from this)
   // Collision: each has a round footprint, and they never overlap (TOUCH is the closest their centres get).
   const D_RAD = 0.47 * SZ * 0.92, B_RAD = 0.3 * BS, TOUCH = D_RAD + B_RAD;
   function collide() {
@@ -3149,11 +3175,11 @@ async function main() {
     if (tower.n > 0 && !(b.act && b.act.name === 'buildTower')) o.push({ x: tower.x, z: tower.z, r: 0.22 + D_RAD });
     return o;
   }
-  // While Sprig is charging, or about to go and charge, the droplet keeps out of the corner round its station.
-  const CHARGE_ZONE = 2.4;
+  // The corner round Sprig's station is Sprig's: the droplet always keeps out of it, behind a soft invisible fence
+  // (only to throw Sprig a battery does it go near).
+  const CHARGE_ZONE = 2.3;
   function chargeZoneOn() {
-    if (!bot.on || bot.dead || battle.on || (b.act && ['tossBattery', 'snuggle'].includes(b.act.name))) return false;
-    return bot.act.name === 'recharge' || bot.battery < 0.35;
+    return !(battle.on || b.carried || (b.act && ['tossBattery', 'carried'].includes(b.act.name)));
   }
   const inChargeZone = (x, z, m = 0) => chargeZoneOn() && Math.hypot(x - STATION.x, z - STATION.z) < CHARGE_ZONE + m;
   // What the droplet plans its hops around: the obstacles, Sprig itself, and the charging corner when it is busy.
@@ -3220,7 +3246,7 @@ async function main() {
   // carries them round the tree to safety, sets them down and flies away.
   const drone = { on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ax: 0, az: 0, yaw: 0, cable: 0.2, claw: 0, phase: 0, who: null, dest: null, t: 0, ox: 0, oz: 0, ovx: 0, ovz: 0, lastAt: -99, nav: {} };
   const DRONE_HOME = [P + 7, 9, -P - 5], CLAW = 0.2;
-  const payloadTop = (who) => who === 'bot' ? 1.5 : SZ * MODEL.height * 1.0;
+  const payloadTop = (who) => who === 'bot' ? 1.03 * BS : SZ * MODEL.height * 1.0;
   const payloadPos = (who) => who === 'bot' ? [bot.x, bot.y, bot.z] : [b.x, b.y + b.hover, b.z];
   function startRescue(who, dest) {
     if (drone.on || clock - drone.lastAt < 8) return false;
@@ -3418,13 +3444,16 @@ async function main() {
     if (t.kind === 'ball') return t.r;
     if (t.kind === 'block') return 0.12 * (u(0) + u(1) + u(2));
     if (t.kind === 'top') { const c = u(1); return 0.135 * c + 0.145 * Math.sqrt(Math.max(0, 1 - c * c)); }
-    if (t.kind === 'wand') { const c = u(1); return 0.014 + 0.18 * c; }
+    if (t.kind === 'wand') { const c = u(2); return 0.013 + 0.2 * Math.sqrt(Math.max(0, 1 - c * c)); }   // flat (ring and stick on the grass) when its z axis points up
     return 0;
   }
   // Lying still, a toy settles: a block onto a face, a top or wand onto its side, the telescope upright.
   function align(t, dt) {
     const R = t.R, f = Math.min(1, dt * 9);
-    if (t.kind === 'block') {
+    if (t.kind === 'wand') {   // it settles flat on its side: the ring's face (its z axis) turns to the sky
+      const a = [R[8], R[9], R[10]], s2 = Math.sign(a[1]) || 1, ax = cross(a, [0, s2, 0]), an = Math.acos(clamp(Math.abs(a[1]), -1, 1));
+      if (an > 1e-3 && Math.hypot(...ax) > 1e-6) t.R = M4.mul(rotAxis(ax, an * f), R);
+    } else if (t.kind === 'block') {
       let j = 0, best = -1; for (let c = 0; c < 3; c++) if (Math.abs(R[c * 4 + 1]) > best) { best = Math.abs(R[c * 4 + 1]); j = c; }
       const a = [R[j * 4], R[j * 4 + 1], R[j * 4 + 2]], s = Math.sign(a[1]) || 1, ax = cross(a, [0, s, 0]), an = Math.acos(clamp(Math.abs(a[1]), -1, 1));
       if (an > 1e-3 && Math.hypot(...ax) > 1e-6) t.R = M4.mul(rotAxis(ax, an * f), R);
@@ -3446,13 +3475,39 @@ async function main() {
   function heldPos(t) {
     if (t.holder === 'bot') return handsPos();
     if (t.pose === 'mouth') {   // held at its lips, in the body's own frame, so it leans and squashes with it
-      const syR = 1 + (b.sy - 1) * (1 - 0.45 * b.freeze), sx = 1 / Math.sqrt(Math.max(syR, 0.3)), R = mouthFrame();
-      const lx = 0, ly = SZ * MODEL.height * 0.42 * syR * b.scale, lz = D_RAD * sx * b.scale + 0.1;   // the ring, just in front of its mouth
-      return [b.x + R[0] * lx + R[4] * ly + R[8] * lz, b.y + b.hover + R[1] * lx + R[5] * ly + R[9] * lz, b.z + R[2] * lx + R[6] * ly + R[10] * lz];
+      const M = bodyModel(), y = MODEL.face.mouthV * MODEL.height, sk = surfP(M, 0, y), n = norm(sub3(surfP(M, 0, y, 1.3), sk));   // its lips, and straight out from them
+      return [sk[0] + n[0] * 0.12, sk[1] + n[1] * 0.12, sk[2] + n[2] * 0.12];
     }
     return [b.x, headTop() + upright[t.kind], b.z];
   }
   const mouthFrame = () => M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS), M4.RX(b.lxS)));
+  // The droplet's real surface, as the GPU draws it: the same teardrop profile, the same curl at the tip, and the body's
+  // squash, stretch, lean, turn and size this frame. Anything worn or carried is anchored to it, so it moves with the body.
+  const DROP_PROF = (() => {
+    const m = MODEL, N = 96, prof = [];
+    for (let i = 0; i <= N; i++) { const t = Math.PI * i / N; let x = Math.sin(t) * Math.pow(Math.sin(t / 2), m.pointiness), y = Math.cos(t);
+      if (y < -0.55) y = -0.55 + (y + 0.55) * (1 - m.baseFlatten); prof.push([x, y]); }
+    const minY = Math.min(...prof.map((q) => q[1])), maxY = Math.max(...prof.map((q) => q[1])), maxX = Math.max(...prof.map((q) => q[0]));
+    return prof.map(([x, y]) => [x / maxX * m.radius, (y - minY) / (maxY - minY) * m.height]).sort((p2, q2) => p2[1] - q2[1]);
+  })();
+  function dropR(y) {   // the body's radius at height y (model units); the upper side of the profile where it doubles back
+    let best = 0; for (let i = 0; i < DROP_PROF.length - 1; i++) { const [r0, y0] = DROP_PROF[i], [r1, y1] = DROP_PROF[i + 1];
+      if ((y >= y0 && y <= y1) || (y >= y1 && y <= y0)) best = Math.max(best, y1 === y0 ? Math.max(r0, r1) : r0 + (r1 - r0) * (y - y0) / (y1 - y0)); }
+    return best;
+  }
+  function bodyModel() {
+    const syR = 1 + (b.sy - 1) * (1 - 0.45 * b.freeze), sx = 1 / Math.sqrt(Math.max(syR, 0.3)), k = SZ * b.scale;
+    return M4.mul(M4.T(b.x, b.y + b.hover, b.z), M4.mul(mouthFrame(), M4.S(k * sx, k * syR, k * sx)));
+  }
+  const xf = (M, q) => [M[0] * q[0] + M[4] * q[1] + M[8] * q[2] + M[12], M[1] * q[0] + M[5] * q[1] + M[9] * q[2] + M[13], M[2] * q[0] + M[6] * q[1] + M[10] * q[2] + M[14]];
+  function curlP(q) { const H = MODEL.height, bend = Math.max(0, q[1] - 0.7 * H) / (0.3 * H); return [q[0], q[1] - 0.04 * bend * bend, q[2] - MODEL.tipCurl * bend * bend]; }
+  const surfP = (M, a, y, rk = 1) => { const r = dropR(y) * rk; return xf(M, curlP([r * Math.sin(a), y, r * Math.cos(a)])); };   // a point on (or off) its skin
+  const axisP = (M, y) => xf(M, curlP([0, y, 0]));   // the body's spine, which bends with the tip
+  const sub3 = (p2, q2) => [p2[0] - q2[0], p2[1] - q2[1], p2[2] - q2[2]];
+  // A placement matrix: origin o, its y axis along up, facing as near fwd as it can.
+  function frameAt(o, up, fwd) { const y = norm(up); let x = cross(y, fwd); if (Math.hypot(...x) < 1e-5) x = cross(y, [0, 0, 1]); x = norm(x); const z = cross(x, y);
+    return new Float32Array([x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, o[0], o[1], o[2], 1]); }
+  const tipTop = () => axisP(bodyModel(), MODEL.height);
   function dropToy(t) {
     if (t.state !== 'held') return;
     const p = heldPos(t);
@@ -3523,7 +3578,8 @@ async function main() {
   twinU = () => [tw.x, tw.y, tw.z, tw.on && b.present ? tw.scale : 0];
   function twinHop(tx, tz) {
     if (tw.air || tw.crouch > 0) return false;
-    const obs = dropObs(); [tx, tz] = settle(tx, tz, obs, BOUND_D); [tx, tz] = navStep(tw.x, tw.z, tx, tz, obs, BOUND_D, tw.nav);
+    const obs = dropObs(); if (chargeZoneOn() && !inChargeZone(tw.x, tw.z)) obs.push({ x: STATION.x, z: STATION.z, r: CHARGE_ZONE });
+    [tx, tz] = settle(tx, tz, obs, BOUND_D); [tx, tz] = navStep(tw.x, tw.z, tx, tz, obs, BOUND_D, tw.nav);
     let dx = tx - tw.x, dz = tz - tw.z; const d = Math.hypot(dx, dz), lim = CFG.maxHop * 0.9; if (d > lim) { dx *= lim / d; dz *= lim / d; }
     tw.crouch = 0.11; tw.syT = 0.72; tw.pending = { dx, dz }; if (d > 0.05) tw.yawT = Math.atan2(dx, dz);
     return true;
@@ -3567,7 +3623,7 @@ async function main() {
     let best = [rx, rz], sc = -1e9; const obs = dropObs();
     for (let k = 0; k < 12; k++) {
       const an = k / 12 * Math.PI * 2, x = rx + Math.cos(an) * 1.1, z = rz + Math.sin(an) * 1.1;
-      if (Math.abs(x) > BOUND_D || Math.abs(z) > BOUND_D || obs.some((o) => Math.hypot(x - o.x, z - o.z) < o.r)) continue;
+      if (Math.abs(x) > BOUND_D || Math.abs(z) > BOUND_D || inChargeZone(x, z, 0.2) || obs.some((o) => Math.hypot(x - o.x, z - o.z) < o.r)) continue;
       const s = Math.hypot(x - cx, z - cz) + (inView(x, z, 0.8) ? 1.5 : 0) - (bot.on ? Math.max(0, 2 - Math.hypot(x - bot.x, z - bot.z)) : 0);
       if (s > sc) { sc = s; best = [x, z]; }
     }
@@ -3778,7 +3834,7 @@ async function main() {
         return false; } },
     bellySlide: { start(a) {
         a.phase = 0; const obs = dropObs();
-        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.9 && inView(x, z, 0.7));
+        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.9 && inView(x, z, 0.7) && !inChargeZone(x, z, r + 1.4));
         for (let k = 0; k < 40 && !a.p && pats.length; k++) {
           const [x, z, r] = pats[Math.floor(Math.random() * pats.length)], an = rnd(0, 6.28), dx = Math.cos(an), dz = Math.sin(an);
           const s = [x - dx * (r + 1.3), z - dz * (r + 1.3)], e = [x + dx * (r + 0.6), z + dz * (r + 0.6)];
@@ -3810,7 +3866,7 @@ async function main() {
         return a.t - a.t1 > 1.6; } },
     buildSnowman: { start(a) {
         a.phase = 0; a.k = 0; const obs = dropObs();
-        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.95 && inView(x, z, 0.7) && Math.max(Math.abs(x), Math.abs(z)) < BOUND_D - 2.0
+        const pats = SNOW_PATCHES.filter(([x, z, r]) => r > 0.95 && inView(x, z, 0.7) && !inChargeZone(x, z, 2.2) && Math.max(Math.abs(x), Math.abs(z)) < BOUND_D - 2.0
           && obs.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + 2.0) && Math.hypot(x - NEST.x, z - NEST.z) > NEST.r + 2.2);
         if (snowman || !pats.length) { a.none = true; return; }
         const [x, z] = pats[Math.floor(Math.random() * pats.length)];
@@ -4040,7 +4096,7 @@ async function main() {
     const movers = [];
     if (b.present && !b.carried) movers.push({ who: 'b', x: b.x, z: b.z, y0: b.y, y1: headTop(), r: D_RAD * b.scale, vx: b.air ? b.vx : 0, vz: b.air ? b.vz : 0, vy: b.air ? b.vy : 0 });
     if (tw.on) movers.push({ who: 'tw', x: tw.x, z: tw.z, y0: tw.y, y1: tw.y + SZ * MODEL.height * tw.scale, r: D_RAD * tw.scale, vx: tw.air ? tw.vx : 0, vz: tw.air ? tw.vz : 0, vy: tw.air ? tw.vy : 0 });
-    if (bot.on && !bot.carried) movers.push({ who: 'bot', x: bot.x, z: bot.z, y0: bot.y, y1: bot.y + 1.45, r: B_RAD, vx: bot.vx, vz: bot.vz, vy: 0 });
+    if (bot.on && !bot.carried) movers.push({ who: 'bot', x: bot.x, z: bot.z, y0: bot.y, y1: bot.y + 1.0 * BS, r: B_RAD, vx: bot.vx, vz: bot.vz, vy: 0 });
     const loose = toys.filter((t) => t.state === 'free' || t.state === 'spin');
     for (const t of loose) for (const m of movers) {
       if (t.flyTo === m.who || t.intoBox || (m.who === 'bot' && pass.on && t.id === 'ball') || (m.who === 'b' && clock < (t.passB || 0))) continue;
@@ -4100,7 +4156,7 @@ async function main() {
       if (t.state === 'held') {
         const p = heldPos(t);
         if (t.holder === 'bot') M = M4.mul(M4.T(...p), M4.RY(bot.yaw + bot.spin));
-        else if (t.pose === 'mouth') M = M4.mul(M4.T(...p), M4.mul(mouthFrame(), M4.mul(M4.RZ(Math.PI / 2 + 0.25 * Math.sin(clock * 1.3)), M4.T(0, -0.165, 0))));   // held sideways, ring centred on its lips
+        else if (t.pose === 'mouth') M = M4.mul(M4.T(...p), M4.mul(mouthFrame(), M4.mul(M4.RY(-0.75), M4.mul(M4.RZ(Math.PI / 2 - 0.35 + 0.12 * Math.sin(clock * 1.3)), M4.T(0, -0.165, 0)))));   // held sideways, ring centred on its lips, the stick angled out and away from its cheek
         else M = M4.mul(M4.T(...p), M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS * 0.8), M4.RX(b.lxS * 0.8))));
       } else if (t.state === 'stacked') {
         const k = clamp((clock - t.st0) / 0.25, 0, 1), y = t.fromY + (t.y - t.fromY) * (1 - (1 - k) * (1 - k)), wob = 0.07 * Math.sin((clock - t.st0) * 13) * Math.exp(-(clock - t.st0) * 3);
@@ -4188,7 +4244,7 @@ async function main() {
           shoot(Math.random() < 0.6 ? 6 : 1, f, [to[0] + rnd(-0.3, 0.3), to[1] + rnd(-0.3, 0.3), to[2]], 0.6, { v: 1, size: 0.14 }); } } },
     { name: 'Cute Charm', acc: 0.7, dmg: null, dur: 1.9, hitAt: 1.05,
       sfx: [[0.2, 6, 1.7, 0.9, [1, 1, 1]]], 
-      effect() { battle.skip.b = true; battle.text += ' Sprig is charmed and blushing!'; addFx(0, bot.x, bot.y + 1.3, bot.z, 4, 0.3, 0.14, 0.8, 1.4); },
+      effect() { battle.skip.b = true; battle.text += ' Sprig is charmed and blushing!'; addFx(0, bot.x, bot.y + 0.9 * BS, bot.z, 4, 0.3, 0.14, 0.8, 1.4); },
       miss: ' Sprig is immune to cuteness. Mostly.',
       run(t, s) { b.expr = t < 0.9 ? 4 : 1; b.mouthT = 0.8; b.yawT = faceCamera();
         s.n = s.n || 0; if (t > 0.3 + s.n * 0.12 && s.n < 4) { s.n++; shoot(0, headOf('d'), headOf('b'), 0.7, { size: 0.13 }); } } },
@@ -4203,12 +4259,12 @@ async function main() {
     { name: 'Zap Spark', acc: 0.9, dmg: [5, 8], dur: 1.5, hitAt: 0.62,
       sfx: [[0.4, 4, 0.75, 1, [1, 1, 1]]], 
       run(t) { for (const m of bot.arms) m.pT = t < 0.9 ? 2.8 : 0.1; bot.eye.syT = 1.25;
-        if (t > 0.45 && t < 0.85 && Math.random() < 0.6) { const f = [bot.x, bot.y + 1.3, bot.z], to = headOf('d');
+        if (t > 0.45 && t < 0.85 && Math.random() < 0.6) { const f = [bot.x, bot.y + 0.9 * BS, bot.z], to = headOf('d');
           for (let k = 0; k < 4; k++) { const u = (k + Math.random()) / 4; addFx2({ kind: 8, x: f[0] + (to[0] - f[0]) * u, y: f[1] + (to[1] - f[1]) * u, z: f[2] + (to[2] - f[2]) * u, size: 0.32, dur: 0.12, v: Math.random() }); } } } },
     { name: 'Snowball Toss', acc: 0.85, dmg: [4, 7], dur: 1.6, hitAt: 1.0,
       sfx: [[1.0, 1, 0.35, 0.55, [1, 1, 1]]], 
       run(t, s) { bot.arms[1].pT = t < 0.38 ? -0.7 : 2.4;
-        if (t > 0.42 && !s.thrown) { s.thrown = true; const f = [bot.x, bot.y + 0.75, bot.z], to = headOf('d'), T = 0.58, g = 9;
+        if (t > 0.42 && !s.thrown) { s.thrown = true; const f = [bot.x, bot.y + 0.52 * BS, bot.z], to = headOf('d'), T = 0.58, g = 9;
           addFx2({ kind: 10, x: f[0], y: f[1], z: f[2], vx: (to[0] - f[0]) / T, vz: (to[2] - f[2]) / T, vy: (to[1] - f[1] + 0.5 * g * T * T) / T, g, size: 0.13, dur: T }); }
         if (t > 1.0 && !s.puff) { s.puff = true; const to = headOf('d'); addFx2({ kind: 6, x: to[0], y: to[1], z: to[2], v: 1, size: 0.4, dur: 0.6, rise: 0.2 }); } } },
     { name: 'Jingle Shield', acc: 1, dmg: null, dur: 1.7, hitAt: 0.5, self: true,
@@ -4216,7 +4272,7 @@ async function main() {
       effect() { battle.shield = true; battle.hp.b = Math.min(battle.max, battle.hp.b + 3); battle.text += ' A shield of bells! Sprig recovers a little.'; },
       run(t, s) { happyEyes(); for (const m of bot.arms) m.pT = 2.4; s.n = s.n || 0;
         if (t > 0.1 + s.n * 0.2 && s.n < 4) { s.n++; beep(Math.random()); }
-        if (t > 0.4 && !s.ring) { s.ring = true; addFx2({ kind: 11, x: bot.x, y: bot.y + 0.6, z: bot.z, size: 0.85, dur: 1.3 }); } } },
+        if (t > 0.4 && !s.ring) { s.ring = true; addFx2({ kind: 11, x: bot.x, y: bot.y + 0.41 * BS, z: bot.z, size: 0.59 * BS, dur: 1.3 }); } } },
     { name: 'Spin Sweep', acc: 0.85, dmg: [6, 9], dur: 1.7, hitAt: 0.62,
       sfx: [[0.05, 5, 0.9, 1, [0.85, 1, 0.9]]], 
       run(t, s, dt) { bot.spin += dt * 16; bot.close = true; const [ux, uz] = dirDB();
@@ -4318,7 +4374,7 @@ async function main() {
     }
     if (B.phase === 'end') {
       if (B.winner === 'd') { b.expr = 1; b.mouthT = 1; b.wingsT = B.t < 3 ? 1 : 0; if (!b.air && B.t < 2.4 && Math.random() < 0.05) hop(b.x, b.z);
-        bot.hoverT = 0.04; bot.eye.syT = 0.12; bot.bow = 0.5; if (Math.random() < 0.05) addFx(6, bot.x, bot.y + 0.9, bot.z, 1, 0.1, 0.2, 0.6, 1.2); }
+        bot.hoverT = 0.04; bot.eye.syT = 0.12; bot.bow = 0.5; if (Math.random() < 0.05) addFx(6, bot.x, bot.y + 0.62 * BS, bot.z, 1, 0.1, 0.2, 0.6, 1.2); }
       else { b.expr = 2; b.syT = 0.72; if (Math.random() < 0.25) { const an = clock * 5; addFx(1, b.x + Math.cos(an) * 0.4, b.y + 1.1 * SZ, b.z + Math.sin(an) * 0.4, 1, 0, 0.09, 0, 0.4); }
         bot.spin = B.t * 6; happyEyes(); if (Math.random() < 0.06) beep(1); }
       if (B.t > 3.2) { B.on = false; B.phase = ''; B.text = 'Good game! They make up.'; B.endAt = clock + 5;

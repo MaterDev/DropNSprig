@@ -64,7 +64,8 @@ first hatched. A click on the bare desktop of its screen sends it hopping to tha
 on the droplet pats it. Its state, its age and both characters' styles are saved in the app's
 preferences (key `pet`), and time away is counted when it starts again.
 
-**Sprig, the helper.** A small green robot elf hovers about the plaza. It cleans up poop, fetches a
+**Sprig, the helper.** A small green robot elf hovers about the plaza. At night it glows faintly, with a
+mint rim and a pool of light beneath it, so it is as easy to find as the droplet. It cleans up poop, fetches a
 peppermint from the presents under the tree and sets it down in front of the droplet when it gets
 hungry, and pats it when it is down, sick or upset. When the droplet sleeps, and all night, it
 stands guard beside the nest and sweeps its gaze across the dark; the eyes watching from the sea
@@ -90,8 +91,8 @@ with a three-pronged claw, grabs the character, climbs, carries it across (swing
 cable, with a shadow beneath it) and sets it down: Sprig on its charging pad, where it looks up and
 waves thanks, or the droplet back in view. The droplet stops to watch it go by.
 
-**The fence.** While Sprig is charging, or low enough that it soon will be, the droplet keeps out of the
-corner round the station and plans its hops around Sprig. An invisible fence keeps both characters and all the toys on the plaza. Hops,
+**The fence.** The corner round Sprig's station is Sprig's: a soft invisible fence keeps the droplet
+(and its twin, and its games) out of it, except to throw Sprig a battery, and it plans its hops around Sprig. An invisible fence keeps both characters and all the toys on the plaza. Hops,
 slides and knocks stop at it, and the plaza's edge has a slight lip, so a rolling toy never comes to
 rest against it.
 
