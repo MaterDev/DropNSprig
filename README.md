@@ -1,4 +1,4 @@
-# DropNSprig
+<p align="center"><img src="docs/banner.jpg" alt="DropNSprig: a tiny jelly pet and its robot-elf buddy, living on your Mac's desktop"></p>
 
 **A free live wallpaper for Mac. A little jelly droplet and its robot-elf buddy Sprig live on a snowy
 plaza at sea, right on your desktop.**

@@ -1992,7 +1992,7 @@ async function main() {
   // Frost comes and goes in a slow cycle while it is dreamy: about 22 s creeping in, a pause, then melting.
   let frostT0 = 0;
   function frostNow() {
-    const d = tod.cur.dream; if (d < 0.05) { frostT0 = clock; return 0; }
+    const d = tod.cur.dream; if (d < 0.05 || window.__still) { frostT0 = clock; return 0; }
     const t = (clock - frostT0 + 6) % 62, ease = (x) => x * x * (3 - 2 * x);
     const f = t < 24 ? ease(t / 24) : t < 38 ? 1 : t < 56 ? 1 - ease((t - 38) / 18) : 0;
     return f * d;
@@ -2018,6 +2018,7 @@ async function main() {
       saverCam[0] += (b.x - saverCam[0]) * (1 - Math.exp(-dt * 0.4)); saverCam[1] += (b.z - saverCam[1]) * (1 - Math.exp(-dt * 0.4));
       T = [CFG.camTarget[0] * 0.5 + saverCam[0] * 0.5, CFG.camTarget[1], CFG.camTarget[2] * 0.5 + saverCam[1] * 0.5];
     }
+    if (window.__still) { const S = window.__still; yaw = S.yaw; rad = S.rad; h = S.h; T = S.T; }   // the still picture's fixed framing (tools/make-heic)
     if (SFX.bars > 0.01) {   // during a battle the camera leans in on the arena
       const k = SFX.bars;
       T = [T[0] + (0.6 - T[0]) * k * 0.7, T[1], T[2] + (0.3 - T[2]) * k * 0.7]; rad *= 1 - 0.22 * k; h -= 0.5 * k;
@@ -3310,7 +3311,7 @@ async function main() {
       for (const sd of [1, -1]) out.push(['wing', M4.mul(model, M4.mul(M4.T(0.16 * sd, 0.56, -0.2),
         M4.mul(M4.RY(sd * (0.55 - 0.15 * beat)), M4.mul(M4.RZ(sd * (fast ? 0.5 : 0.18) * beat), M4.S(sd * W, W, W)))))]);
     }
-    if (drone.on) droneParts(out);
+    if (drone.on && !window.__still) droneParts(out);   // the still picture leaves the drone out
     worldParts(out);
     const g = b.form.devil;
     if (g > 0.03) for (const sx of [1, -1]) out.push(['horn', M4.mul(model, M4.mul(M4.T(0.16 * sx, 0.72, 0.05), M4.mul(M4.RZ(-0.3 * sx), M4.S(g * sx, g, g))))]);
