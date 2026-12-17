@@ -111,6 +111,8 @@ struct Scene {
   bot      : vec4f,   // the robot helper: base x, y, z; w: 0 absent, 2 present, or 10 + its gaze angle while in guard mode (searchlight)
   twin     : vec4f,   // the droplet's split-off twin: x, y, z, size (0 when there is none)
   drone    : vec4f,   // the rescue drone: x, y, z, on (0 or 1)
+  twin2    : vec4f,   // the second and third split-off drops, as twin
+  twin3    : vec4f,
 };
 struct Waves { a : array<vec4f, ${CFG.waves}>, b : array<vec4f, ${CFG.waves}> };
 @group(0) @binding(0) var<uniform> S : Scene;
@@ -350,8 +352,11 @@ fn snowAt(p : vec2f) -> f32 {
   let rd = i.wp.xz - S.bot.xz;
   let botOn = select(0.0, 1.0, S.bot.w > 1.0);
   shadow += 0.3 * botOn * exp(-dot(rd, rd) / 0.2) / (1.0 + max(S.bot.y - S.camFwd.w, 0.0) * 2.0);
-  if (S.twin.w > 0.0) { let td = i.wp.xz - S.twin.xz; let tr = 0.32 * S.faceB.w * 1.6 * S.twin.w + max(S.twin.y - S.camFwd.w, 0.0) * 0.25;
-    shadow += 0.32 * exp(-dot(td, td) / (tr * tr)) / (1.0 + max(S.twin.y - S.camFwd.w, 0.0) * 1.2); }
+  for (var k = 0; k < 3; k++) {
+    let T = select(select(S.twin3, S.twin2, k == 1), S.twin, k == 0);
+    if (T.w > 0.0) { let td = i.wp.xz - T.xz; let tr = 0.32 * S.faceB.w * 1.6 * T.w + max(T.y - S.camFwd.w, 0.0) * 0.25;
+      shadow += 0.32 * exp(-dot(td, td) / (tr * tr)) / (1.0 + max(T.y - S.camFwd.w, 0.0) * 1.2); }
+  }
   if (S.drone.w > 0.0) { let dd = i.wp.xz - S.drone.xz; let dh = max(S.drone.y - S.camFwd.w, 0.0);
     shadow += 0.28 * exp(-dot(dd, dd) / (0.3 + dh * 0.08)) / (1.0 + dh * 0.35); }
   // Sides: a lip of turf, then earth, darker and wet near the waterline.
@@ -651,7 +656,8 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
   let sway = sin(S.cam.w * 1.6 + g.x * 0.4 + g.y * 0.3 + g.w * 6.0) * 0.07 + 0.05;
   var push = vec2f(0.0);
   let db = vec2f(g.x, g.y) - S.blob.xz; push += normalize(db + 1e-4) * 0.3 * exp(-dot(db, db) / 0.35);
-  if (S.twin.w > 0.0) { let dt2 = vec2f(g.x, g.y) - S.twin.xz; push += normalize(dt2 + 1e-4) * 0.25 * exp(-dot(dt2, dt2) / 0.25); }
+  for (var k = 0; k < 3; k++) { let T = select(select(S.twin3, S.twin2, k == 1), S.twin, k == 0);
+    if (T.w > 0.0) { let dt2 = vec2f(g.x, g.y) - T.xz; push += normalize(dt2 + 1e-4) * 0.25 * T.w * exp(-dot(dt2, dt2) / (0.25 * T.w)); } }
   if (S.drone.w > 0.0) { let dw = vec2f(g.x, g.y) - S.drone.xz; let lowK = exp(-max(S.drone.y - S.camFwd.w - 1.0, 0.0) * 0.8);
     push += normalize(dw + 1e-4) * (0.35 + 0.1 * sin(S.cam.w * 23.0 + g.w * 30.0)) * lowK * exp(-dot(dw, dw) / 1.2); }
   let dr = vec2f(g.x, g.y) - S.bot.xz; push += normalize(dr + 1e-4) * 0.22 * select(0.0, 1.0, S.bot.w > 1.0) * exp(-dot(dr, dr) / 0.3);
@@ -1609,7 +1615,7 @@ async function main() {
   const SC_FMT = 'rgba16float', MSAA = 4;
 
   // Uniforms
-  const sceneU = device.createBuffer({ size: 592, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sceneU = device.createBuffer({ size: 640, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waveU = device.createBuffer({ size: CFG.waves * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   {
     const wd = new Float32Array(CFG.waves * 8);
@@ -1621,9 +1627,10 @@ async function main() {
     { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
   const sceneLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
   const sceneBg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: sceneU } }, { binding: 1, resource: { buffer: waveU } }] });
-  const sceneU2 = device.createBuffer({ size: 592, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // the twin's copy
-  const sceneBg2 = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: sceneU2 } }, { binding: 1, resource: { buffer: waveU } }] });
-  const su2 = new Float32Array(148);
+  // One copy of the scene uniforms per split-off drop (each is written once per frame, so each needs its own).
+  const twinBufs = [0, 1, 2].map(() => { const u = device.createBuffer({ size: 640, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    return { u, bg: device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: u } }, { binding: 1, resource: { buffer: waveU } }] }) }; });
+  const su2 = new Float32Array(160);
 
   const ds = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' };
   const ms = { count: MSAA };
@@ -2728,7 +2735,7 @@ async function main() {
       case 'stargaze': return free('scope');
       case 'buildTower': return tower.n === 0 && [0, 1, 2, 3].every((i) => free('block' + i));
       case 'buildSnowman': return !snowman;
-      case 'twins': return !tw.on;
+      case 'twins': return dropCount() === 1;
     }
     return true;
   }
@@ -3187,6 +3194,7 @@ async function main() {
     const o = dropObs();
     if (bot.on && !bot.carried && !(b.act && ['snuggle', 'tossBattery', 'battle'].includes(b.act.name))) o.push({ x: bot.x, z: bot.z, r: TOUCH + 0.05 });
     if (chargeZoneOn() && !inChargeZone(b.x, b.z)) o.push({ x: STATION.x, z: STATION.z, r: CHARGE_ZONE });
+    if (!split.gather) for (const t of liveTws()) o.push({ x: t.x, z: t.z, r: D_RAD * (b.scale + t.scale) });   // and round its other halves
     return o;
   }
   function botObs() {
@@ -3572,52 +3580,179 @@ async function main() {
     addFx(6, tower.x, CFG.plazaTop + 0.3, tower.z, 3, 0.25, 0.2, 0.4, 0.9);
   }
 
-  // ---------------- the twin: when the droplet splits in two, each half keeps half the water
-  const TWIN_K = Math.cbrt(0.5);
-  const tw = { on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 0, syT: 1, yaw: 0, yawT: 0, expr: 1, mouth: 0.6, scale: 0, scaleT: 0, crouch: 0, pending: null, nav: {}, merging: false, noSep: 0 };
-  twinU = () => [tw.x, tw.y, tw.z, tw.on && b.present ? tw.scale : 0];
-  function twinHop(tx, tz) {
-    if (tw.air || tw.crouch > 0) return false;
-    const obs = dropObs(); if (chargeZoneOn() && !inChargeZone(tw.x, tw.z)) obs.push({ x: STATION.x, z: STATION.z, r: CHARGE_ZONE });
-    [tx, tz] = settle(tx, tz, obs, BOUND_D); [tx, tz] = navStep(tw.x, tw.z, tx, tz, obs, BOUND_D, tw.nav);
-    let dx = tx - tw.x, dz = tz - tw.z; const d = Math.hypot(dx, dz), lim = CFG.maxHop * 0.9; if (d > lim) { dx *= lim / d; dz *= lim / d; }
-    tw.crouch = 0.11; tw.syT = 0.72; tw.pending = { dx, dz }; if (d > 0.05) tw.yawT = Math.atan2(dx, dz);
+  // ---------------- splitting: the droplet pops into smaller drops, and each one then lives on its own.
+  // Every split halves the drop that splits, so each generation is smaller than the last. Two minutes after the first
+  // split, each of the two halves has its own one-in-three chance of splitting again (so two, three or four drops).
+  // If neither does, they join up then; if either does, they all join up a minute and a half after that.
+  const MAX_DROPS = 4, SPLIT_LIFE = 120, FULL_LIFE = 90;
+  const mkTw = (i) => ({ i, on: false, vol: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 0, syT: 1, yaw: 0, yawT: 0, leanZ: 0,
+    expr: 1, mouth: 0.6, mouthT: 0.6, scale: 0, scaleT: 0, crouch: 0, pending: null, nav: {}, merging: false, noSep: 0, mind: null, blink: 1, blinkAt: 2, blinkEnd: 0 });
+  const TWS = [mkTw(0), mkTw(1), mkTw(2)], tw = TWS[0];
+  const split = { until: 0, gather: false, gatherAt: 0, round: 0 };
+  b.vol = 1;
+  const liveTws = () => TWS.filter((t) => t.on);
+  const dropCount = () => 1 + liveTws().length;
+  const twH = (t) => SZ * MODEL.height * t.scale;
+  twinU = (k) => { const t = TWS[k]; return [t.x, t.y, t.z, t.on && b.present ? t.scale : 0]; };
+  function twinHop(t, tx, tz, far = 1) {
+    if (t.air || t.crouch > 0) return false;
+    const obs = dropObs(); if (chargeZoneOn() && !inChargeZone(t.x, t.z)) obs.push({ x: STATION.x, z: STATION.z, r: CHARGE_ZONE });
+    [tx, tz] = settle(tx, tz, obs, BOUND_D); [tx, tz] = navStep(t.x, t.z, tx, tz, obs, BOUND_D, t.nav);
+    let dx = tx - t.x, dz = tz - t.z; const d = Math.hypot(dx, dz), lim = CFG.maxHop * (0.55 + 0.45 * t.scale) * far; if (d > lim) { dx *= lim / d; dz *= lim / d; }
+    t.crouch = 0.11; t.syT = 0.72; t.pending = { dx, dz }; if (d > 0.05) t.yawT = Math.atan2(dx, dz);
     return true;
   }
+  // The drops around a point, the droplet itself included: [{x, z, s, who}]
+  const allDrops = () => [{ x: b.x, z: b.z, s: b.scale, who: b }, ...liveTws().map((t) => ({ x: t.x, z: t.z, s: t.scale, who: t }))];
   function twinPhysics(dt) {
-    if (!tw.on) return;
-    tw.scale += (tw.scaleT - tw.scale) * ease1(10, dt);
-    if (tw.crouch > 0) { tw.crouch -= dt; if (tw.crouch <= 0 && tw.pending) { const { dx, dz } = tw.pending, T = CFG.hopTime * 0.9; tw.pending = null; tw.vx = dx / T; tw.vz = dz / T; tw.vy = G * T / 2; tw.air = true; tw.syT = 1; tw.svy += 3; } }
-    if (tw.air) {
-      tw.vy -= G * dt; tw.x += tw.vx * dt; tw.y += tw.vy * dt; tw.z += tw.vz * dt; tw.syT = 1 + clamp(tw.vy * 0.025, -0.12, 0.2);
-      if (tw.y <= CFG.plazaTop && tw.vy < 0) { tw.y = CFG.plazaTop; tw.air = false; tw.svy -= Math.min(7, -tw.vy * 0.45); tw.vx = tw.vz = tw.vy = 0; tw.syT = 1; }
-    } else tw.y = CFG.plazaTop;
-    tw.svy += (-160 * (tw.sy - tw.syT) - 9 * tw.svy) * dt; tw.sy += tw.svy * dt;
-    tw.yaw += wrapA(tw.yawT - tw.yaw) * ease1(7, dt);
-    tw.mouth += ((tw.mouthT ?? 0.6) - tw.mouth) * ease1(12, dt);
-    // The fence and the obstacles, and room for the other half and for Sprig.
-    let [nx, nz] = settle(tw.x, tw.z, dropObs(), BOUND_D);
-    const sep = (ox, oz, R) => { const dx = nx - ox, dz = nz - oz, d = Math.hypot(dx, dz);
-      if (d < R) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; nx = ox + ux * R; nz = oz + uz * R; const vn = tw.vx * ux + tw.vz * uz; if (vn < 0) { tw.vx -= vn * ux; tw.vz -= vn * uz; } } };
-    if (!tw.merging && clock > tw.noSep) sep(b.x, b.z, D_RAD * (b.scale + tw.scale));
-    if (bot.on && !bot.carried) sep(bot.x, bot.z, D_RAD * tw.scale + B_RAD);
-    [tw.x, tw.z] = settle(nx, nz, dropObs(), BOUND_D);
+    for (const t of TWS) {
+      if (!t.on) continue;
+      t.scale += (t.scaleT - t.scale) * ease1(10, dt);
+      if (t.crouch > 0) { t.crouch -= dt; if (t.crouch <= 0 && t.pending) { const { dx, dz } = t.pending, T = CFG.hopTime * (0.75 + 0.15 * t.scale); t.pending = null; t.vx = dx / T; t.vz = dz / T; t.vy = G * T / 2; t.air = true; t.syT = 1; t.svy += 3; } }
+      if (t.air) {
+        t.vy -= G * dt; t.x += t.vx * dt; t.y += t.vy * dt; t.z += t.vz * dt; t.syT = 1 + clamp(t.vy * 0.025, -0.12, 0.2);
+        if (t.y <= CFG.plazaTop && t.vy < 0) { t.y = CFG.plazaTop; t.air = false; t.svy -= Math.min(7, -t.vy * 0.45); t.vx = t.vz = t.vy = 0; t.syT = t.mind && t.mind.k === 'nap' ? 0.86 : 1; }
+      } else t.y = CFG.plazaTop;
+      t.svy += (-160 * (t.sy - t.syT) - 9 * t.svy) * dt; t.sy += t.svy * dt;
+      t.yaw += wrapA(t.yawT - t.yaw) * ease1(7, dt);
+      t.mouth += ((t.mouthT ?? 0.6) - t.mouth) * ease1(12, dt);
+      if (clock > t.blinkAt) { t.blinkEnd = clock + 0.14; t.blinkAt = clock + rnd(2, 5.5); }
+      t.blink = clock < t.blinkEnd ? Math.abs(Math.cos((1 - (t.blinkEnd - clock) / 0.14) * Math.PI)) : 1;
+      // The fence and the obstacles, and room for the other drops and for Sprig.
+      let [nx, nz] = settle(t.x, t.z, dropObs(), BOUND_D);
+      const sep = (ox, oz, R) => { const dx = nx - ox, dz = nz - oz, d = Math.hypot(dx, dz);
+        if (d < R) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; nx = ox + ux * R; nz = oz + uz * R; const vn = t.vx * ux + t.vz * uz; if (vn < 0) { t.vx -= vn * ux; t.vz -= vn * uz; } } };
+      if (!t.merging && clock > t.noSep && !b.carried) sep(b.x, b.z, D_RAD * (b.scale + t.scale));
+      for (const o of TWS) if (o !== t && o.on && clock > t.noSep && clock > o.noSep) sep(o.x, o.z, D_RAD * (o.scale + t.scale));
+      if (bot.on && !bot.carried) sep(bot.x, bot.z, D_RAD * t.scale + B_RAD);
+      [t.x, t.z] = settle(nx, nz, dropObs(), BOUND_D);
+      twMind(t, dt);
+    }
+    splitTick();
   }
-  function splitTwins() {
-    Object.assign(tw, { on: true, x: b.x, y: b.y, z: b.z, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 4, syT: 1, yaw: b.yaw, yawT: b.yaw, scale: 0.45, scaleT: TWIN_K, crouch: 0, pending: null, merging: false, noSep: clock + 0.5, expr: 1, mouthT: 1 });
-    b.scaleT = TWIN_K; b.scale = 0.9; b.svy += 4;
-    const rx = cam.right[0], rz = cam.right[2];
-    twinHop(b.x + rx * 1.1, b.z + rz * 1.1); hop(b.x - rx * 1.1, b.z - rz * 1.1);
-    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.4, z: b.z, size: 1.1, dur: 0.4, v: 0 });
-    for (let i = 0; i < 6; i++) addFx2({ kind: 6, v: 2, x: b.x + rnd(-0.2, 0.2), y: CFG.plazaTop + 0.4, z: b.z + rnd(-0.2, 0.2), vx: rnd(-1, 1), vy: rnd(1, 2), vz: rnd(-1, 1), g: 5, size: 0.12, dur: 0.6 });
-    addFx(1, b.x, CFG.plazaTop + 0.6, b.z, 8, 0.4, 0.08, 0.4, 0.8);
+  // Each drop's own little mind: it wanders, chases the others, bounces about, looks around, and naps at night.
+  function twMind(t, dt) {
+    const m = t.mind || (t.mind = { k: 'rest', until: clock + rnd(0.6, 1.6) });
+    if (split.gather && m.k !== 'pop') {   // home time: back to the droplet, and into it
+      t.merging = true; t.expr = 1; t.mouthT = 1; t.syT = 1;
+      if (b.carried || t.air || t.crouch > 0) return;
+      if (Math.hypot(t.x - b.x, t.z - b.z) < D_RAD * (b.scale + t.scale) * 0.8) return mergeOne(t);
+      twinHop(t, b.x, b.z); return;
+    }
+    if (t.air || t.crouch > 0) return;
+    const per = period(), night = per === 'night';
+    if (m.k === 'pop') {   // it squashes wide, wobbles... and pops in two
+      t.syT = 0.66; t.leanZ = 0.07 * Math.sin(clock * 32); t.expr = 5; t.mouthT = 0.3;
+      if (clock > m.until) { t.leanZ = 0; t.syT = 1; popApart(t); }
+      return;
+    }
+    if (m.k === 'nap') {
+      t.expr = 2; t.mouthT = 0.2; t.syT = 0.86 + 0.02 * Math.sin(clock * 1.6);
+      if (Math.random() < dt / 3) addFx2({ kind: 12, x: t.x, y: t.y + twH(t) * 1.1, z: t.z, v: 3, size: 0.09, rise: 0.4, dur: 1.6 });
+      if (clock > m.until) { t.syT = 1; t.svy += 3; t.expr = 0; t.mind = { k: 'rest', until: clock + rnd(1, 2) }; }
+      return;
+    }
+    if (m.k === 'chase') {
+      const tg = m.target;
+      const tx = tg === b ? b.x : tg.x, tz = tg === b ? b.z : tg.z, ts = tg === b ? b.scale : tg.scale;
+      if ((tg !== b && !tg.on) || clock > m.until || (tg === b && (b.carried || b.air && b.y > CFG.plazaTop + 1))) { t.mind = { k: 'rest', until: clock + rnd(1, 2) }; return; }
+      t.expr = 6; t.mouthT = 1;
+      if (Math.hypot(tx - t.x, tz - t.z) < D_RAD * (t.scale + ts) + 0.3) {   // tag!
+        addFx(1, (t.x + tx) / 2, CFG.plazaTop + 0.45, (t.z + tz) / 2, 6, 0.2, 0.07, 0.4, 0.6); addFx(0, tx, CFG.plazaTop + SZ * ts + 0.2, tz, 1, 0.1, 0.12, 0.8, 1.2);
+        t.expr = 1; t.mind = { k: 'rest', until: clock + rnd(1.2, 2.2) }; t.yawT = Math.atan2(tx - t.x, tz - t.z);
+        if (tg !== b) { tg.expr = 3; tg.mouthT = 1; tg.mind = { k: 'chase', target: t, until: clock + rnd(5, 9), wait: clock + 1.2 }; }   // now it's it
+        return;
+      }
+      if (clock < (m.wait || 0)) { t.yawT = Math.atan2(tx - t.x, tz - t.z); return; }
+      const ux = t.x - tx, uz = t.z - tz, ul = Math.hypot(ux, uz) || 1;
+      twinHop(t, tx + ux / ul * D_RAD * (t.scale + ts), tz + uz / ul * D_RAD * (t.scale + ts)); m.wait = clock + rnd(0.05, 0.2);
+      return;
+    }
+    if (m.k === 'wander') {
+      if (m.n <= 0 || clock > m.until) { t.mind = { k: 'rest', until: clock + rnd(0.8, 3) }; return; }
+      if (clock < (m.wait || 0)) return;
+      t.expr = m.n % 2 ? 1 : 0; t.mouthT = 0.5; twinHop(t, m.to[0], m.to[1]); m.wait = clock + rnd(0.1, 0.5);
+      if (Math.hypot(m.to[0] - t.x, m.to[1] - t.z) < 0.3) m.n = 0;
+      return;
+    }
+    if (m.k === 'bounce') {
+      if (m.n <= 0) { t.mind = { k: 'rest', until: clock + rnd(1, 2.5) }; return; }
+      if (clock < (m.wait || 0)) return;
+      t.expr = 6; t.mouthT = 1; t.yawT = Math.atan2(cam.pos[0] - t.x, cam.pos[2] - t.z); twinHop(t, t.x + rnd(-0.1, 0.1), t.z + rnd(-0.1, 0.1), 0.3); m.n--; m.wait = clock + 0.15;
+      if (m.n === 0) addFx(0, t.x, t.y + twH(t) + 0.2, t.z, 2, 0.15, 0.12, 0.8, 1.2);
+      return;
+    }
+    if (m.k === 'look') {
+      if (clock > m.next) { m.next = clock + rnd(0.7, 1.6); m.at = Math.random() < 0.4 ? Math.atan2(cam.pos[0] - t.x, cam.pos[2] - t.z) : t.yaw + rnd(-1.4, 1.4); }
+      t.yawT = m.at ?? t.yaw; t.expr = 0; t.mouthT = 0.3;
+      if (clock > m.until) t.mind = { k: 'rest', until: clock + rnd(0.5, 1.5) };
+      return;
+    }
+    // rest: stand a moment, then choose something
+    t.syT = 1; t.mouthT = 0.4;
+    if (clock < m.until) return;
+    const others = allDrops().filter((o) => o.who !== t), r = Math.random();
+    if (night && r < 0.25) { t.mind = { k: 'nap', until: clock + rnd(15, 40) }; return; }
+    if (r < 0.42) {
+      let to; for (let k = 0; k < 20; k++) { const an = rnd(0, Math.PI * 2), d = rnd(1, 3); to = [t.x + Math.cos(an) * d, t.z + Math.sin(an) * d];
+        if (Math.max(Math.abs(to[0]), Math.abs(to[1])) < BOUND_D - 0.4 && inView(to[0], to[1], 0.75) && !inChargeZone(to[0], to[1], 0.3)) break; }
+      t.mind = { k: 'wander', to, n: 6, until: clock + 8 }; return;
+    }
+    if (r < 0.68 && others.length) { const o = others[Math.floor(Math.random() * others.length)]; t.mind = { k: 'chase', target: o.who, until: clock + rnd(5, 9), wait: clock + 0.6 }; return; }
+    if (r < 0.82) { t.mind = { k: 'bounce', n: 3 + Math.floor(rnd(0, 3)) }; return; }
+    t.mind = { k: 'look', until: clock + rnd(2, 4), next: 0 };
   }
-  function mergeTwins() {
-    if (!tw.on) return;
-    tw.on = false; tw.merging = false; b.scaleT = 1; b.svy += 5;
-    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.5, z: b.z, size: 1.2, dur: 0.4, v: 1 });
-    addFx(1, b.x, CFG.plazaTop + 0.7, b.z, 10, 0.4, 0.08, 0.5, 0.8); addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4);
+  const popFx = (x, z, s) => {
+    addFx2({ kind: 7, x, y: CFG.plazaTop + 0.4 * s, z, size: 1.1 * s, dur: 0.4, v: 0 });
+    for (let i = 0; i < 6; i++) addFx2({ kind: 6, v: 2, x: x + rnd(-0.2, 0.2) * s, y: CFG.plazaTop + 0.4 * s, z: z + rnd(-0.2, 0.2) * s, vx: rnd(-1, 1), vy: rnd(1, 2), vz: rnd(-1, 1), g: 5, size: 0.12 * s, dur: 0.6 });
+    addFx(1, x, CFG.plazaTop + 0.6 * s, z, 8, 0.4 * s, 0.08, 0.4, 0.8);
+  };
+  // The drop `src` (the droplet itself, or one of the others) gives half its water to a new drop beside it.
+  function popApart(src) {
+    const t = TWS.find((o) => !o.on); if (!t) { if (src !== b) src.mind = null; return false; }
+    const isB = src === b, half = (isB ? b.vol : src.vol) / 2, k = Math.cbrt(half);
+    if (isB) { b.vol = half; b.scaleT = k; b.scale *= 0.9; b.svy += 4; } else { src.vol = half; src.scaleT = k; src.scale *= 0.9; src.svy += 4; src.mind = { k: 'rest', until: clock + rnd(0.8, 1.5) }; src.expr = 1; }
+    const sx = isB ? b.x : src.x, sz = isB ? b.z : src.z;
+    Object.assign(t, { on: true, vol: half, x: sx, y: CFG.plazaTop, z: sz, vx: 0, vy: 0, vz: 0, air: false, sy: 1, svy: 4, syT: 1, yaw: isB ? b.yaw : src.yaw, yawT: isB ? b.yaw : src.yaw, leanZ: 0,
+      scale: k * 0.55, scaleT: k, crouch: 0, pending: null, nav: {}, merging: false, noSep: clock + 0.5, expr: 1, mouthT: 1, mind: { k: 'rest', until: clock + rnd(0.8, 1.6) }, blinkAt: clock + rnd(1, 3) });
+    const rx = cam.right[0], rz = cam.right[2], d = 0.6 + 0.5 * k;
+    twinHop(t, sx + rx * d, sz + rz * d);
+    if (isB) hop(sx - rx * d, sz - rz * d); else twinHop(src, sx - rx * d, sz - rz * d);
+    popFx(sx, sz, 0.5 + 0.5 * k * 1.26);
+    split.gather = false;
+    log('split: ' + dropCount() + ' drops');
+    return true;
   }
+  function splitTwins() { popApart(b); split.round = 1; split.until = clock + SPLIT_LIFE; }
+  // One drop hops back into the droplet.
+  function mergeOne(t) {
+    if (!t.on) return;
+    t.on = false; t.merging = false; t.mind = null; b.vol = Math.min(1, b.vol + t.vol); b.scaleT = Math.cbrt(b.vol); b.svy += 3 + 3 * t.scale;
+    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.5, z: b.z, size: 0.7 + 0.5 * t.scale, dur: 0.4, v: 1 });
+    addFx(1, b.x, CFG.plazaTop + 0.7, b.z, 6, 0.4, 0.08, 0.5, 0.8);
+    if (dropCount() === 1) { b.vol = 1; b.scaleT = 1; split.gather = false; addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4); log('split: whole again'); }
+  }
+  function mergeTwins() { for (const t of TWS) mergeOne(t); }
+  function gatherUp() {
+    split.gather = true; split.gatherAt = clock;
+    if (!b.carried && !b.air && !(b.act && (BUSY.includes(b.act.name) || ['nap', 'carried', 'eat'].includes(b.act.name)))) startAct('regroup');
+  }
+  const bFree = () => !b.carried && !b.air && !(b.act && (BUSY.includes(b.act.name) || ['nap', 'carried', 'eat', 'regroup'].includes(b.act.name)));
+  function splitTick() {
+    const n = dropCount();
+    if (n === 1) { split.gather = false; split.round = 0; b.vol = 1; return; }
+    if (!split.gather && clock > split.until) {
+      if (split.round === 1) {   // two minutes on: each half rolls its own one-in-three chance to split again
+        split.round = 2; let any = false;
+        for (const t of liveTws()) if (n < MAX_DROPS && Math.random() < 0.33) { any = true; t.mind = { k: 'pop', until: clock + 1.0 }; t.yawT = Math.atan2(cam.pos[0] - t.x, cam.pos[2] - t.z); }
+        if (Math.random() < 0.33) { any = true; if (bFree()) startAct('splitAgain'); else popApart(b); }
+        log('split: second roll, ' + (any ? 'splitting again' : 'none split'));
+        if (any) split.until = clock + 1.5 + FULL_LIFE; else gatherUp();
+      } else gatherUp();
+    }
+    if (split.gather && clock - split.gatherAt > 30) for (const t of liveTws()) if (!t.air) mergeOne(t);   // whoever can't reach it in time is drawn in
+  }
+
   // Somewhere to run to: a hop away from the chaser, on the plaza, in view, clear of everything.
   function fleeSpot(rx, rz, cx, cz) {
     let best = [rx, rz], sc = -1e9; const obs = dropObs();
@@ -3927,40 +4062,24 @@ async function main() {
         b.expr = 1; b.mouthT = 1;
         if (a.t - a.t1 < 0.03) addFx(0, b.x, b.y + 1.2 * SZ, b.z, 3, 0.3, 0.14, 0.9, 1.4);
         return a.t - a.t1 > 2.2; } },
-    twins: { start(a) { a.phase = 0; a.tags = 0; b.expr = 5; b.mouthT = 0.3; b.yawT = faceCamera(); },
-      end() { mergeTwins(); },
-      update(a, dt) {
-        const rr = D_RAD * TWIN_K;
-        if (a.phase === 0) {   // it squashes wide, wobbles... and pops in two
+    twins: { start(a) { a.phase = 0; b.expr = 5; b.mouthT = 0.3; b.yawT = faceCamera(); },
+      update(a) {
+        if (a.phase === 0) {   // it squashes wide, wobbles... and pops in two; then each half goes its own way
           b.syT = 0.68; b.leanZ = 0.07 * Math.sin(a.t * 32);
-          if (a.t > 1.0) { b.leanZ = 0; b.syT = 1; splitTwins(); a.phase = 1; a.t1 = a.t; a.chaser = Math.random() < 0.5 ? 'b' : 'tw'; a.pause = a.t + 1.0; }
+          if (a.t > 1.0) { b.leanZ = 0; b.syT = 1; splitTwins(); a.phase = 1; a.t1 = a.t; }
           return false;
         }
-        if (a.phase === 1) {   // tag! the chaser chases, the runner runs, and a touch swaps them
-          if (a.t > a.pause) {
-            const chB = a.chaser === 'b', cx = chB ? b.x : tw.x, cz = chB ? b.z : tw.z, rx = chB ? tw.x : b.x, rz = chB ? tw.z : b.z, flee = fleeSpot(rx, rz, cx, cz);
-            a.wb = (a.wb || 0) - dt; a.wt = (a.wt || 0) - dt;
-            const ux = rx - cx, uz = rz - cz, ul = Math.hypot(ux, uz) || 1, sx = rx - ux / ul * 2 * rr, sz = rz - uz / ul * 2 * rr;   // to just touching
-            if (!b.air && b.crouch <= 0 && a.wb <= 0) { if (chB) hop(sx, sz); else hop(flee[0], flee[1]); a.wb = chB ? rnd(0.05, 0.15) : rnd(0.15, 0.35); }
-            if (!tw.air && tw.crouch <= 0 && a.wt <= 0) { if (chB) twinHop(flee[0], flee[1]); else twinHop(sx, sz); a.wt = chB ? rnd(0.15, 0.35) : rnd(0.05, 0.15); }
-            b.expr = chB ? 6 : 3; tw.expr = chB ? 3 : 6; b.mouthT = 1; tw.mouthT = 1;
-            if (Math.hypot(tw.x - b.x, tw.z - b.z) < 2 * rr + 0.35) {
-              addFx(3, rx, CFG.plazaTop + SZ, rz, 1, 0, 0.3, 0.3, 0.8); addFx(1, (b.x + tw.x) / 2, CFG.plazaTop + 0.5, (b.z + tw.z) / 2, 6, 0.2, 0.07, 0.4, 0.6);
-              a.chaser = chB ? 'tw' : 'b'; a.tags++; a.pause = a.t + 1.3; b.expr = 1; tw.expr = 1;
-            }
-          } else { b.yawT = Math.atan2(tw.x - b.x, tw.z - b.z); tw.yawT = Math.atan2(b.x - tw.x, b.z - tw.z); }
-          if (a.tags >= 5 || a.t - a.t1 > 18) { a.phase = 2; a.t1 = a.t; tw.merging = true; }
-          return false;
-        }
-        if (a.phase === 2) {   // back together: the twin hops into it, and they are one again
-          b.expr = 1; tw.expr = 1; b.yawT = Math.atan2(tw.x - b.x, tw.z - b.z);
-          if (tw.on && !tw.air && tw.crouch <= 0) twinHop(b.x, b.z);
-          if (tw.on && Math.hypot(tw.x - b.x, tw.z - b.z) < rr * 0.9) { mergeTwins(); a.phase = 3; a.t1 = a.t; }
-          if (a.t - a.t1 > 10) { mergeTwins(); a.phase = 3; a.t1 = a.t; }
-          return false;
-        }
-        b.expr = 1; b.mouthT = 1; b.yawT = faceCamera();
-        return a.t - a.t1 > 1.4; } },
+        b.expr = 1; b.mouthT = 1; return a.t - a.t1 > 1.2; } },
+    splitAgain: { start(a) { b.expr = 5; b.mouthT = 0.3; b.yawT = faceCamera(); },
+      update(a) { b.syT = 0.68; b.leanZ = 0.07 * Math.sin(a.t * 32);
+        if (a.t > 1.0) { b.leanZ = 0; b.syT = 1; popApart(b); return true; }
+        return false; } },
+    regroup: { start(a) { b.expr = 1; b.mouthT = 1; },   // it waits, smiling, while the others hop home
+      update(a) {
+        const o = liveTws(); if (!o.length) { b.expr = 1; return a.t > 0.3; }
+        let near = o[0]; for (const t of o) if (Math.hypot(t.x - b.x, t.z - b.z) < Math.hypot(near.x - b.x, near.z - b.z)) near = t;
+        b.yawT = Math.atan2(near.x - b.x, near.z - b.z); b.mouthT = 0.8 + 0.2 * Math.sin(a.t * 3);
+        return a.t > 35; } },
   });
 
   // ---------------- Sprig: playing catch, and tidying up
@@ -4095,7 +4214,7 @@ async function main() {
   function pushToys() {
     const movers = [];
     if (b.present && !b.carried) movers.push({ who: 'b', x: b.x, z: b.z, y0: b.y, y1: headTop(), r: D_RAD * b.scale, vx: b.air ? b.vx : 0, vz: b.air ? b.vz : 0, vy: b.air ? b.vy : 0 });
-    if (tw.on) movers.push({ who: 'tw', x: tw.x, z: tw.z, y0: tw.y, y1: tw.y + SZ * MODEL.height * tw.scale, r: D_RAD * tw.scale, vx: tw.air ? tw.vx : 0, vz: tw.air ? tw.vz : 0, vy: tw.air ? tw.vy : 0 });
+    for (const t of liveTws()) movers.push({ who: 'tw', x: t.x, z: t.z, y0: t.y, y1: t.y + twH(t), r: D_RAD * t.scale, vx: t.air ? t.vx : 0, vz: t.air ? t.vz : 0, vy: t.air ? t.vy : 0 });
     if (bot.on && !bot.carried) movers.push({ who: 'bot', x: bot.x, z: bot.z, y0: bot.y, y1: bot.y + 1.0 * BS, r: B_RAD, vx: bot.vx, vz: bot.vz, vy: 0 });
     const loose = toys.filter((t) => t.state === 'free' || t.state === 'spin');
     for (const t of loose) for (const m of movers) {
@@ -4288,7 +4407,7 @@ async function main() {
   ];
   const NAMES = { d: 'Droplet', b: 'Sprig' };
   function startBattle() {
-    if (battle.on || !bot.on) return;
+    if (battle.on || !bot.on || dropCount() > 1) return;
     const rr = norm([cam.right[0], 0, cam.right[2]]), C = [0.9, 0.3];
     battle.dPos = [C[0] - rr[0] * 1.7, C[1] - rr[2] * 1.7]; battle.bPos = [C[0] + rr[0] * 1.7, C[1] + rr[2] * 1.7];
     Object.assign(battle, { on: true, phase: 'setup', t: 0, turn: Math.random() < 0.5 ? 'd' : 'b', hp: { d: 30, b: 30 }, text: 'A friendly battle!', last: { d: -1, b: -1 },
@@ -4388,10 +4507,10 @@ async function main() {
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, TWS, split, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest };   // for trying animations
 
   // ---------------- frame
-  const su = new Float32Array(148);
+  const su = new Float32Array(160);
   let last = performance.now(), clock = 0;
   let fCount = 0, fSum = 0, fSum2 = 0, fMax = 0, reportAt = performance.now() + 10000;
   // Measure the screen's refresh, then draw every Nth refresh so the drawn rate divides it evenly.
@@ -4457,7 +4576,7 @@ async function main() {
       su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
       su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, b.form.glow], 132); }
     su.set([bot.x, bot.y, bot.z, !bot.on ? 0 : bot.armor > 0.5 && !bot.dead ? 10 + wrapA(bot.yaw + bot.spin + bot.headYaw) : 2], 136);
-    su.set(twinU(), 140);
+    su.set(twinU(0), 140); su.set(twinU(1), 148); su.set(twinU(2), 152);
     su.set([drone.x, drone.y, drone.z, drone.on && b.present ? 1 : 0], 144);
     device.queue.writeBuffer(sceneU, 0, su);
 
@@ -4470,14 +4589,14 @@ async function main() {
     if (b.present) { sp.setPipeline(plazaPipe); sp.setVertexBuffer(0, plazaV); sp.setIndexBuffer(plazaI, 'uint32'); sp.drawIndexed(plaza.i.length);
       sp.setPipeline(grassPipe); sp.setVertexBuffer(0, tuftV); sp.draw(9, tuftN); }
     if (b.present && !flickering('d')) { sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); }
-    if (b.present && tw.on) {   // the twin: the same droplet, drawn again with its own place, size and face
-      const tsy = 1 + (tw.sy - 1) * (1 - 0.45 * b.freeze), tsx = 1 / Math.sqrt(Math.max(tsy, 0.3)), k = SZ * tw.scale, R2 = M4.RY(tw.yaw);
+    if (b.present) for (const t of TWS) if (t.on) {   // each split-off drop: the same droplet, drawn again with its own place, size and face
+      const tsy = 1 + (t.sy - 1) * (1 - 0.45 * b.freeze), tsx = 1 / Math.sqrt(Math.max(tsy, 0.3)), k = SZ * t.scale, R2 = M4.mul(M4.RY(t.yaw), M4.RZ(t.leanZ));
       su2.set(su);
-      su2.set(M4.mul(M4.T(tw.x, tw.y, tw.z), M4.mul(R2, M4.S(k * tsx, k * tsy, k * tsx))), 16); su2.set(M4.mul(R2, M4.S(1 / tsx, 1 / tsy, 1 / tsx)), 32);
-      su2.set([tw.x, tw.y, tw.z, Math.max(0, tw.y - CFG.plazaTop)], 68);
-      su2[73] = tw.expr; su2[83] = tw.expr; su2[87] = 1; su2[98] = tw.mouth;
-      device.queue.writeBuffer(sceneU2, 0, su2);
-      sp.setBindGroup(0, sceneBg2); sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); sp.setBindGroup(0, sceneBg);
+      su2.set(M4.mul(M4.T(t.x, t.y, t.z), M4.mul(R2, M4.S(k * tsx, k * tsy, k * tsx))), 16); su2.set(M4.mul(R2, M4.S(1 / tsx, 1 / tsy, 1 / tsx)), 32);
+      su2.set([t.x, t.y, t.z, Math.max(0, t.y - CFG.plazaTop)], 68);
+      su2[72] = t.blink; su2[73] = t.expr; su2[83] = t.expr; su2[87] = 1; su2[98] = t.mouth;
+      device.queue.writeBuffer(twinBufs[t.i].u, 0, su2);
+      sp.setBindGroup(0, twinBufs[t.i].bg); sp.setPipeline(blobPipe); sp.setVertexBuffer(0, blobV); sp.setIndexBuffer(blobI, 'uint32'); sp.drawIndexed(blobM.i.length); sp.setBindGroup(0, sceneBg);
     }
     // Icebergs ride the swell at their centres.
     CFG.icebergs.forEach(([x, z, size, yaw], k) => iceInst.set([x, z, size, yaw, waveHeight(x, z, clock) * 0.6 - size * 0.08, 0, 0, 0], k * 8));

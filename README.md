@@ -92,7 +92,7 @@ cable, with a shadow beneath it) and sets it down: Sprig on its charging pad, wh
 waves thanks, or the droplet back in view. The droplet stops to watch it go by.
 
 **The fence.** The corner round Sprig's station is Sprig's: a soft invisible fence keeps the droplet
-(and its twin, and its games) out of it, except to throw Sprig a battery, and it plans its hops around Sprig. An invisible fence keeps both characters and all the toys on the plaza. Hops,
+(and its other drops, and its games) out of it, except to throw Sprig a battery, and it plans its hops around Sprig. An invisible fence keeps both characters and all the toys on the plaza. Hops,
 slides and knocks stop at it, and the plaza's edge has a slight lip, so a rolling toy never comes to
 rest against it.
 
@@ -114,8 +114,11 @@ by whoever bumps them. Between naps the droplet plays:
 - **Build a snowman**: it rolls three snowballs that grow as they pick up snow, heaves the middle
   and the head up onto the stack, and boops on a face, a hat and twig arms. The snowman stands for
   hours and melts slowly in the sun.
-- **Twins**: it squashes, wobbles, and splits into two smaller droplets, each with half the water,
-  which play tag until they hop back together.
+- **Splitting**: it squashes, wobbles, and pops into two smaller drops, each with half the water. Each
+  drop then lives on its own: it wanders, chases and tags the others, bounces about, looks around, and
+  naps at night. Two minutes later each half has its own one-in-three chance of splitting again, halving
+  once more, so there may be two, three or four drops, each generation smaller than the last. If neither
+  splits they hop back together then; if either does, they all rejoin a minute and a half later.
 
 Sprig tidies up afterwards, carrying each toy left lying about back to the chest once nobody has
 played with it for a while. It also knocks a tower over if it bumps it.
