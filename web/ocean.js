@@ -2371,6 +2371,8 @@ async function main() {
   if (!hosted) addEventListener('click', (e) => window.petGoto(e.clientX, e.clientY));   // browser preview
 
   const LIB = {
+    // For the still picture only (tools: window.__still): stand still, face the camera, smile.
+    pose: { start(a) { b.expr = 1; b.mouthT = 0.7; }, update(a) { b.yawT = faceCamera() + 0.12; b.expr = 1; b.mouthT = 0.7; b.leanX = 0; return false; } },
     idle: { start(a) { a.dur = rnd(2, 5); b.expr = 0; b.mouthT = 0.3; b.yawT = faceCamera() + rnd(-0.5, 0.5); a.moodAt = rnd(0.6, 1.8); },
       update(a) {
         b.syT = 1 + 0.035 * Math.sin(a.t * 3.2); b.leanZ = 0.03 * Math.sin(a.t * 1.3);
@@ -2989,6 +2991,9 @@ async function main() {
   }
   function botStart(name) { bot.act = { name, t: 0 }; restPose(); BOT[name].start(bot.act); }
   const BOT = {
+    // For the still picture only: hover in place facing the camera, waving.
+    pose: { start(a) {}, update(a) { bot.yawT = Math.atan2(cam.pos[0] - bot.x, cam.pos[2] - bot.z) - 0.15; bot.look = [cam.pos[0], cam.pos[2]]; happyEyes();
+        bot.arms[0].pT = 0.2; bot.arms[0].rT = 0.1; bot.arms[1].pT = 2.7; bot.arms[1].rT = 0.35 + 0.1 * Math.sin(a.t * 2); bot.hoverT = 0.24; bot.armorT = 0; return false; } },
     hover: { start(a) { a.dur = rnd(6, 14);
         // Its own spot, well away from the droplet; it goes over only for a reason (care, guard, play).
         a.spot = Math.hypot(bot.x - b.x, bot.z - b.z) > 2.8 && Math.random() < 0.6 ? [bot.x, bot.z] : viewSpot(1.2);
@@ -4833,7 +4838,7 @@ async function main() {
         });
       }
     }
-    sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes);
+    if (!window.__still) { sp.setPipeline(snowPipe); sp.draw(6, CFG.snowFlakes); }   // the still picture has no falling snow
     {
       let n = 0;
       if (b.present) for (const f of pet.fx) { if (n >= MAXFX) break; const age = clock - f.t0, life = age / f.dur, solid = f.kind === 9 || f.kind === 10;
