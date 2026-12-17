@@ -90,7 +90,8 @@ with a three-pronged claw, grabs the character, climbs, carries it across (swing
 cable, with a shadow beneath it) and sets it down: Sprig on its charging pad, where it looks up and
 waves thanks, or the droplet back in view. The droplet stops to watch it go by.
 
-**The fence.** An invisible fence keeps both characters and all the toys on the plaza. Hops,
+**The fence.** While Sprig is charging, or low enough that it soon will be, the droplet keeps out of the
+corner round the station and plans its hops around Sprig. An invisible fence keeps both characters and all the toys on the plaza. Hops,
 slides and knocks stop at it, and the plaza's edge has a slight lip, so a rolling toy never comes to
 rest against it.
 
@@ -132,6 +133,18 @@ tantrums, until it is cheered up. Sick, it turns a little green and droops; low 
 eyelids hang heavy. It also stretches, catches snowflakes and snuggles up to Sprig. What it
 chooses depends on the time of day: dawn is for waking slowly, mornings and afternoons for play,
 evenings for winding down, and nights for sleep.
+
+**Manifestations.** Besides its wings, now and then something comes over it for a minute or so, each
+with a quality of its own: **Angelic** (a halo; it floats a little off the grass and sheds hearts),
+**Frosty** (an ice crown; snow bursts up where it lands), **Glowing** (it lights up like a lantern,
+throws a warm pool of light on the grass and fireflies gather), **Sugar rush** (springy antennae,
+just after a treat; it hops further and can't sit still) and **Rainbow** (a little rainbow over its
+head; flowers spring up where it lands). Garden-pet style, it becomes what it does: snow play builds
+toward Frosty, stargazing toward Glowing, pats and snuggles toward Angelic, ball games and treats
+toward Sugar rush, bubbles, dancing and wandering toward Rainbow, and joy toward its wings. These
+affinities are saved, tip the odds of which form appears, and the strongest gently tints its body.
+A little bead of water floats over its head on a spring, and turns into a heart, a "!", a "?" or a
+swirl with its feelings.
 
 **Battles.** Every so often in the day, or from the Battle button, the two have a friendly
 battle, turn by turn, 30 HP each. The droplet's moves are Splash Tackle, Bubble Barrage, Frost

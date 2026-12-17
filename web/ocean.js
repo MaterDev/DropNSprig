@@ -107,7 +107,7 @@ struct Scene {
   bolt     : vec4f,   // lightning bolt azimuth, seed, strength; dreaminess
   sunD     : vec4f,   // the sun's disc: direction, how much is above the horizon
   moonD    : vec4f,   // the moon's disc: direction, phase (0 new, 0.5 full)
-  orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, unused
+  orbs     : vec4f,   // moon shown (0..1), sun glow-up, moon glow-up, the droplet's lantern glow (0..1)
   bot      : vec4f,   // the robot helper: base x, y, z; w: 0 absent, 2 present, or 10 + its gaze angle while in guard mode (searchlight)
   twin     : vec4f,   // the droplet's split-off twin: x, y, z, size (0 when there is none)
   drone    : vec4f,   // the rescue drone: x, y, z, on (0 or 1)
@@ -372,6 +372,8 @@ fn snowAt(p : vec2f) -> f32 {
     let beam = smoothstep(0.3, 0.9, along) * smoothstep(5.5, 2.5, along) * smoothstep(0.32 * along + 0.1, 0.22 * along, across);
     nightLight += vec3f(1.0, 0.92, 0.7) * beam * 0.55 * S.deepC.w;
   }
+  let gp2 = i.wp.xz - S.blob.xz;   // the lantern's pool of warm light
+  nightLight += vec3f(1.0, 0.8, 0.45) * S.orbs.w * exp(-dot(gp2, gp2) / 2.2) * (0.25 + 0.9 * S.deepC.w);
   return vec4f(fogged(col, i.wp) + nightLight * base, 1.0);
 }
 `;
@@ -524,7 +526,8 @@ fn faceE(lp : vec3f, expr : f32) -> vec4f {
   }
   let f = face(i.lp);
   col = mix(col, f.rgb, f.a);
-  return vec4f(fogged(col, i.wp) + S.colorA.xyz * 0.24 * S.deepC.w, 1.0);   // a faint glow of its own in the dark
+  let lantern = S.orbs.w * (0.75 + 0.25 * sin(S.cam.w * 2.1)) * (0.45 + 0.55 * S.deepC.w);   // Glowing: lit from inside, breathing
+  return vec4f(fogged(col, i.wp) * (1.0 - 0.3 * lantern) + S.colorA.xyz * (0.24 * S.deepC.w + 0.85 * lantern), 1.0);   // a faint glow of its own in the dark
 }
 `;
 
@@ -660,6 +663,7 @@ struct VO { @builtin(position) pos : vec4f, @location(0) wp : vec3f, @location(1
     let along = dot(rd, gdir); let across = abs(dot(rd, vec2f(-gdir.y, gdir.x)));
     nl += vec3f(1.0, 0.92, 0.7) * 0.55 * smoothstep(0.3, 0.9, along) * smoothstep(5.5, 2.5, along) * smoothstep(0.32 * along + 0.1, 0.22 * along, across);
   }
+  nl += vec3f(1.0, 0.8, 0.45) * S.orbs.w * exp(-dot(bd, bd) / 2.2) * (0.25 / max(S.deepC.w, 0.05) * 0.3 + 0.9);
   return vec4f(fogged(col, i.wp) + nl * S.deepC.w * col * 2.0, 1.0);
 }
 `;
@@ -1354,6 +1358,40 @@ function droneMeshes() {
 }
 // The toy box and its toys. Each is centred on its middle (the box and the telescope stand on their base).
 const BLOCK_COLS = [[0.86, 0.2, 0.22], [0.98, 0.78, 0.2], [0.25, 0.5, 0.9], [0.3, 0.75, 0.38]];
+// The droplet's manifestations: a halo, an ice crown, two springy antennae, a little rainbow, flowers, fireflies.
+function formMeshes() {
+  const F = (k) => new Float32Array(k.out), o = {}, glow = [-2, 0], ring = (r, y = 0, n = 32) => Array.from({ length: n + 1 }, (_, i) => [Math.cos(i / n * Math.PI * 2) * r, y, Math.sin(i / n * Math.PI * 2) * r]);
+  const halo = meshKit(); halo.tube(ring(0.25), new Array(33).fill(0.034), [1.0, 0.86, 0.42], glow, 8); o.halo = F(halo);
+  const crown = meshKit(), ice = [0.78, 0.93, 1.0];
+  crown.tube(ring(0.11, 0.0, 24), new Array(25).fill(0.018), [0.55, 0.75, 0.95], glow, 6);
+  for (let i = 0; i < 7; i++) { const a = i / 7 * Math.PI * 2, h = i % 2 ? 0.11 : 0.19, x = Math.cos(a) * 0.11, z = Math.sin(a) * 0.11;
+    crown.tube([[x, 0, z], [x * 1.15, h * 0.55, z * 1.15], [x * 1.25, h, z * 1.25]], [0.03, 0.018, 0.002], i % 2 ? [0.66, 0.86, 1] : ice, glow, 6); }
+  crown.blob([0, 0.06, 0.12], [0.025, 0.025, 0.012], [0.55, 0.85, 1], glow);   // a glinting gem at the front
+  o.crown = F(crown);
+  const ant = meshKit(); ant.tube([[0, 0, 0], [0.01, 0.08, 0], [0.03, 0.16, 0], [0.035, 0.22, 0]], [0.012, 0.01, 0.009, 0.008], [1.0, 0.55, 0.78], [-3, 0], 6);
+  ant.blob([0.035, 0.25, 0], [0.04, 0.04, 0.04], [1.0, 0.85, 0.35], glow); o.antenna = F(ant);
+  const rb = meshKit(); [[0.95, 0.3, 0.3], [1.0, 0.62, 0.25], [1.0, 0.9, 0.35], [0.4, 0.85, 0.45], [0.35, 0.6, 1.0], [0.62, 0.42, 0.95]].forEach((c, k) => {
+    const r = 0.32 - k * 0.022; rb.tube(Array.from({ length: 19 }, (_, i) => [Math.cos(i / 18 * Math.PI) * r, Math.sin(i / 18 * Math.PI) * r, 0]), new Array(19).fill(0.012), c, glow, 6); });
+  rb.blob([0.33, 0, 0], [0.06, 0.035, 0.05], [1, 1, 1], [-1, 0]); rb.blob([-0.33, 0, 0], [0.06, 0.035, 0.05], [1, 1, 1], [-1, 0]);   // a cloud puff at each foot
+  o.rainbow = F(rb);
+  [[1.0, 0.55, 0.72], [1.0, 0.95, 0.75], [0.72, 0.6, 1.0]].forEach((pc, n) => { const f = meshKit();
+    f.tube([[0, 0, 0], [0.008, 0.06, 0], [0, 0.12, 0]], [0.008, 0.007, 0.006], [0.25, 0.6, 0.25], [-1, 0], 5);
+    f.blob([0.03, 0.05, 0], [0.03, 0.008, 0.014], [0.3, 0.65, 0.3], [-1, 0], 8, 4);
+    for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; f.blob([Math.cos(a) * 0.032, 0.125, Math.sin(a) * 0.032], [0.026, 0.009, 0.026], pc, [-1, 0], 8, 5); }
+    f.blob([0, 0.132, 0], [0.016, 0.012, 0.016], [1.0, 0.82, 0.25], [-1, 0], 8, 5); o['flower' + n] = F(f); });
+  // The emote bead: a little bead of water that floats over its head, and the shapes it turns into.
+  const bead = meshKit(); bead.blob([0, 0, 0], [0.06, 0.06, 0.06], [0.72, 0.9, 1.0], [-3, 0], 14, 10); bead.blob([-0.018, 0.022, 0.04], [0.016, 0.012, 0.01], [1, 1, 1], [-2, 0], 8, 5); o.bead = F(bead);
+  const heart = meshKit(), pink = [1.0, 0.42, 0.6];
+  heart.blob([-0.033, 0.02, 0], [0.042, 0.042, 0.03], pink, [-2, 0], 12, 8); heart.blob([0.033, 0.02, 0], [0.042, 0.042, 0.03], pink, [-2, 0], 12, 8);
+  heart.tube([[0, 0.02, 0], [0, -0.075, 0]], [0.06, 0.004], pink, [-2, 0], 12); o.beadHeart = F(heart);
+  const bang = meshKit(), amber = [1.0, 0.78, 0.25]; bang.tube([[0, 0.09, 0], [0, -0.01, 0]], [0.026, 0.012], amber, [-2, 0], 10); bang.blob([0, -0.055, 0], [0.02, 0.02, 0.02], amber, [-2, 0], 10, 6); o.beadBang = F(bang);
+  const qm = meshKit(), qc = [0.6, 0.85, 1.0], qp = Array.from({ length: 14 }, (_, i) => { const a = Math.PI * (1.0 - i / 13 * 1.45); return [Math.cos(a) * 0.04, 0.05 + Math.sin(a) * 0.04, 0]; });
+  qp.push([0.0, -0.01, 0]); qm.tube(qp, qp.map(() => 0.013), qc, [-2, 0], 8); qm.blob([0, -0.05, 0], [0.018, 0.018, 0.018], qc, [-2, 0], 10, 6); o.beadQ = F(qm);
+  const sw = meshKit(), spts = Array.from({ length: 30 }, (_, i) => { const a = i / 29 * Math.PI * 3.4, r = 0.012 + i / 29 * 0.05; return [Math.cos(a) * r, Math.sin(a) * r, 0]; });
+  sw.tube(spts, spts.map((_, i) => 0.006 + i / 29 * 0.008), [0.62, 0.55, 0.85], [-2, 0], 6); o.beadSwirl = F(sw);
+  const ff = meshKit(); ff.blob([0, 0, 0], [0.04, 0.04, 0.04], [1.0, 0.92, 0.5], glow, 8, 6); o.firefly = F(ff);
+  return o;
+}
 function toyMeshes() {
   const F = (k) => new Float32Array(k.out), o = {};
   const red = [0.72, 0.13, 0.15], gold = [0.96, 0.76, 0.3], wood = [0.36, 0.22, 0.13], inside = [0.22, 0.13, 0.08];
@@ -1664,7 +1702,7 @@ async function main() {
   // The helper's parts and the droplet's horns, placed by matrices each frame (up to 12 at once).
   const hornV = upload(hornMesh(), GPUBufferUsage.VERTEX), hornN = hornMesh().length / 11;
   const battV = upload(batteryMesh(), GPUBufferUsage.VERTEX), battN = batteryMesh().length / 11;
-  const xtraV = Object.fromEntries(Object.entries({ ...droneMeshes(), ...toyMeshes() }).map(([k, a]) => [k, [upload(a, GPUBufferUsage.VERTEX), a.length / 11]]));
+  const xtraV = Object.fromEntries(Object.entries({ ...droneMeshes(), ...toyMeshes(), ...formMeshes() }).map(([k, a]) => [k, [upload(a, GPUBufferUsage.VERTEX), a.length / 11]]));
   let wingV, wingN;
   function buildWing() { const m = wingMesh(STYLE.drop().wings.map((v) => v * 0.95)); if (wingV) wingV.destroy(); wingV = upload(m, GPUBufferUsage.VERTEX); wingN = m.length / 11; }
   buildWing();
@@ -1676,7 +1714,7 @@ async function main() {
     botV = Object.fromEntries(Object.entries(botM).map(([k, a]) => [k, upload(a, GPUBufferUsage.VERTEX)]));
   }
   buildBot();
-  const partInst = new Float32Array(64 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const partInst = new Float32Array(96 * 16), partIB = device.createBuffer({ size: partInst.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const MAXP = 8, MAXF = 4, MAXFX = 280;
   const poopInst = new Float32Array(MAXP * 8), foodInst = new Float32Array(MAXF * 8), fxInst = new Float32Array(MAXFX * 8);
   const mkInst = (a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -1962,13 +2000,13 @@ async function main() {
   function hop(tx, tz, big = false) {   // start a hop toward (tx, tz); returns false if airborne
     if (b.air || b.crouch > 0) return false;
     b.hopGoal = [tx, tz]; b.lastHopAt = clock;
-    const obs = dropObs();
+    const obs = dropNavObs();
     [tx, tz] = settle(tx, tz, obs, BOUND_D);   // stay on the plaza, out of the tree's fence and the toy box
     [tx, tz] = clearOfBot(tx, tz);   // and never onto the helper or its station
     [tx, tz] = settle(tx, tz, obs, BOUND_D);
     [tx, tz] = navStep(b.x, b.z, tx, tz, obs, BOUND_D, navD);   // round anything in the way, never into it
     let dx = tx - b.x, dz = tz - b.z; const d = Math.hypot(dx, dz);
-    const lim = big ? 3.4 : CFG.maxHop;
+    const lim = (big ? 3.4 : CFG.maxHop) * (1 + 0.35 * b.form.sugar);
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
     [dx, dz] = aroundBot(dx, dz);   // go around the helper, never over or through it
     b.crouch = 0.14; b.syT = 0.72;
@@ -2076,7 +2114,7 @@ async function main() {
     if (clock > pet.saveAt) { pet.saveAt = clock + 15; savePet(); }
   }
   function savePet() {
-    post({ pet: { hunger: pet.hunger, happy: pet.happy, health: pet.health, energy: pet.energy, born: pet.born, style: { droplet: STYLE.d, helper: STYLE.h }, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, savedAt: Date.now() } });
+    post({ pet: { hunger: pet.hunger, happy: pet.happy, health: pet.health, energy: pet.energy, born: pet.born, style: { droplet: STYLE.d, helper: STYLE.h }, poops: pet.poops.filter((p) => p.clean < 0).map((p) => [p.x, p.z]), nextPoop: pet.nextPoop, aff: pet.aff, savedAt: Date.now() } });
   }
   window.petRestore = (s) => {
     if (!s) return;
@@ -2088,6 +2126,7 @@ async function main() {
     if (s.style) { setStyle('droplet', s.style.droplet, true); setStyle('helper', s.style.helper, true); }
     pet.poops = []; (s.poops || []).forEach(([x, z]) => addPoop(...pushOutOfTree(x, z, 0.5)));   // older saves may sit where the tree now stands
     pet.nextPoop = s.nextPoop || 0;
+    if (s.aff) for (const k in pet.aff) pet.aff[k] = clamp(+s.aff[k] || 0, 0, 1);
     if (pet.nextPoop && Date.now() > pet.nextPoop) { pet.nextPoop = 0; addPoop(...spot(1.2)); }   // it went while you were away
     savePet();
   };
@@ -2220,7 +2259,7 @@ async function main() {
       q1(`stats-bar-${k}-value`).textContent = Math.round(v[k] * 100); }
     q1('stats-bar-age').textContent = ageText();
     const F = b.form;
-    q1('stats-bar-form').textContent = F.wings > 0.4 ? 'Overjoyed' : F.devil > 0.5 ? 'Upset' : F.sick > 0.5 ? 'Sick' : F.sleepy > 0.5 ? 'Sleepy' : b.freeze > 0.6 ? 'Frozen' : '';
+    q1('stats-bar-form').textContent = F.wings > 0.4 ? 'Overjoyed' : b.mani && F[b.mani] > 0.4 ? MANI_NAME[b.mani] : F.devil > 0.5 ? 'Upset' : F.sick > 0.5 ? 'Sick' : F.sleepy > 0.5 ? 'Sleepy' : b.freeze > 0.6 ? 'Frozen' : '';
     const an = b.act ? b.act.name : 'idle';
     q1('stats-bar-doing').textContent = an === 'nap' ? (b.act.phase === 1 ? 'Sleeping in its nest' : 'Off to bed') : (DOING[an] || an);
     q1('stats-bar-helper-doing').textContent = BOT_DOING[bot.act.name] || bot.act.name;
@@ -2442,6 +2481,8 @@ async function main() {
     panelTick();
     const a = b.act; a.t += dt;
     // Sprig ran flat: the droplet notices and helps (unless it is asleep, eating or otherwise busy).
+    if (inChargeZone(b.x, b.z) && !b.air && !b.carried && !drone.on && clock - (b.leftZoneAt || -99) > 6 && !BUSY.includes(a.name) && !['nap', 'carried', 'lookUp'].includes(a.name)) {
+      b.leftZoneAt = clock; b.gotoTarget = viewSpot(1.2); return startAct('goto'); }   // out of Sprig's way
     if (bot.dead && !bot.carried && !drone.on && clock - bot.deadAt > 1.2 && !b.air && !b.carried && !['tossBattery', 'eat', 'poop', 'nap', 'battle', 'wakeUp', 'goto', 'travel'].includes(a.name)) return startAct('tossBattery');
     // The pointer: watched while it moves, visited when it rests on the plaza.
     if (ptr.world && onPlaza(ptr.world[0], ptr.world[1], 0.4) && !b.swim && (a.name === 'idle' || a.name === 'lookAround')) {
@@ -2476,7 +2517,103 @@ async function main() {
   }
   window.setStyle = setStyle;
   // ---------------- the droplet's forms: wings when overjoyed, devil when upset, sick, sleepy
-  b.form = { wings: 0, devil: 0, sick: 0, sleepy: 0 }; b.wingsT = 0; b.hover = 0; b.flyAt = 40;
+  b.form = { wings: 0, devil: 0, sick: 0, sleepy: 0, halo: 0, frost: 0, glow: 0, sugar: 0, rainbow: 0 }; b.wingsT = 0; b.hover = 0; b.flyAt = 40;
+  // Manifestations: besides its wings, now and then something else comes over it for a minute or so, each with a quality of its own.
+  //   halo (Angelic: well cared for; it floats a little off the grass and sheds hearts), frost (Frosty: cold nights; an ice crown,
+  //   and snow bursts where it lands), glow (Glowing: evenings and nights; it lights up like a lantern and fireflies gather),
+  //   sugar (Sugar rush: just after a treat; springy antennae, and it hops further and dances), rainbow (Rainbow: bright mornings
+  //   and days; a little rainbow over its head, and flowers spring up where it lands).
+  const MANI = ['halo', 'frost', 'glow', 'sugar', 'rainbow'], MANI_NAME = { halo: 'Angelic', frost: 'Frosty', glow: 'Glowing', sugar: 'Sugar rush', rainbow: 'Rainbow' };
+  b.mani = null; b.maniUntil = 0; b.maniNext = 30; b.maniAt = -99;
+  const flowers = [];
+  // Like a garden pet, it becomes what it does: each kind of play or care slowly builds an affinity (0..1, saved), the
+  // manifestations it shows follow them, and the strongest one gently tints its body over time.
+  const AFF_FROM = { petted: 'halo', snuggle: 'halo', relieved: 'halo', buildSnowman: 'frost', bellySlide: 'frost', catchSnow: 'frost', shiver: 'frost',
+    stargaze: 'glow', skyGaze: 'glow', lookUp: 'glow', kickBall: 'sugar', ballWithSprig: 'sugar', twins: 'sugar', eat: 'sugar',
+    bubbles: 'rainbow', dance: 'rainbow', spinTop: 'rainbow', buildTower: 'rainbow', wander: 'rainbow', fly: 'wings' };
+  const AFF_TINT = { halo: [1.0, 0.97, 0.86], frost: [0.74, 0.92, 1.0], glow: [1.0, 0.9, 0.62], sugar: [1.0, 0.72, 0.86], rainbow: [0.84, 0.76, 1.0], wings: [1.0, 0.95, 0.8] };
+  pet.aff = { halo: 0, frost: 0, glow: 0, sugar: 0, rainbow: 0, wings: 0 };
+  function affTick(dt) {
+    const k = b.act && AFF_FROM[b.act.name];
+    if (k) pet.aff[k] = Math.min(1, pet.aff[k] + dt / 900);   // about 15 minutes of something to be fully that
+    if (pet.happy > 0.88) pet.aff.wings = Math.min(1, pet.aff.wings + dt / 3600);
+    for (const a in pet.aff) pet.aff[a] = Math.max(0, pet.aff[a] - dt / 14400);   // and it drifts back over hours
+  }
+  const affTop = () => Object.entries(pet.aff).sort((p, q) => q[1] - p[1])[0];
+  // The bead over its head: it trails the head on a spring, and pops into a heart, a "!", a "?" or a swirl with its feelings.
+  const bead = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, shape: 'bead', pop: 0, init: false };
+  function beadTick(dt) {
+    const F = b.form, an = b.act ? b.act.name : '';
+    let sh = 'bead';
+    if (F.devil > 0.4 || F.sick > 0.4 || ['tantrum', 'mope', 'feelSick', 'dizzy'].includes(an) || (battle.on && battle.dizzy === 'd')) sh = 'beadSwirl';
+    else if (b.expr === 3 || an === 'surprised' || an === 'hide') sh = 'beadBang';
+    else if (['lookAround', 'lookUp', 'curious'].includes(an)) sh = 'beadQ';
+    else if (['petted', 'snuggle', 'relieved', 'giggle'].includes(an) || F.wings > 0.4 || (b.mani && clock - b.maniAt < 3)) sh = 'beadHeart';
+    if (sh !== bead.shape) { bead.shape = sh; bead.pop = 1; }
+    bead.pop = Math.max(0, bead.pop - dt * 1.6);
+    const tx = b.x, ty = headTop() + (F.halo > 0.3 ? 0.5 : 0.3) + 0.1 * F.sugar + 0.025 * Math.sin(clock * 2.2), tz = b.z;
+    if (!bead.init || b.carried) { Object.assign(bead, { x: tx, y: ty, z: tz, vx: 0, vy: 0, vz: 0, init: true }); return; }
+    for (const [p, v, t] of [['x', 'vx', tx], ['y', 'vy', ty], ['z', 'vz', tz]]) { bead[v] += (70 * (t - bead[p]) - 9 * bead[v]) * dt; bead[p] += bead[v] * dt; }
+  }
+  function beadParts(out) {
+    if (asleep() && !(b.act && b.act.name === 'wakeUp')) return;   // it rests too while it sleeps
+    const k = 1 + 0.6 * bead.pop * Math.sin(bead.pop * 14), yaw = Math.atan2(cam.pos[0] - bead.x, cam.pos[2] - bead.z), tilt = clamp(bead.vx * 0.15, -0.4, 0.4);
+    out.push([bead.shape, M4.mul(M4.T(bead.x, bead.y, bead.z), M4.mul(M4.RY(yaw), M4.mul(M4.RZ(tilt + (bead.shape === 'beadSwirl' ? clock * 3 : 0)), M4.S(1.9 * k * b.scale, 1.9 * k * b.scale, 1.9 * k * b.scale))))]);
+  }
+  function manifest(k) {
+    b.mani = k; b.maniAt = clock; b.maniUntil = clock + rnd(45, 75); b.maniNext = b.maniUntil + rnd(50, 140);
+    addFx2({ kind: 7, x: b.x, y: CFG.plazaTop + 0.5, z: b.z, size: 1.2, dur: 0.5, v: 1 }); addFx(1, b.x, b.y + 0.8 * SZ, b.z, 10, 0.4, 0.08, 0.5, 0.9);
+    b.svy += 4; log(`manifest: ${k}`);
+  }
+  function maniTick(dt) {
+    const F = b.form, per = period(), night = per === 'night' || per === 'dawn';
+    for (const k of MANI) F[k] += ((b.mani === k ? 1 : 0) - F[k]) * ease1(b.mani === k ? 1.8 : 1.2, dt);
+    if (b.prevHunger != null && pet.hunger < b.prevHunger - 0.08) b.sugarAt = clock; b.prevHunger = pet.hunger;   // a treat just went down
+    if (b.mani && (clock > b.maniUntil || battle.on || F.devil > 0.4 || F.sick > 0.4)) b.mani = null;
+    const free = b.present && !battle.on && !b.carried && F.devil < 0.3 && F.sick < 0.3 && F.wings < 0.2 && !asleep();
+    if (!b.mani && free && clock - (b.sugarAt || -99) < 6 && clock - b.maniAt > 20) manifest('sugar');
+    else if (!b.mani && free && clock > b.maniNext) {
+      const ok = { halo: pet.health > 0.85 && pet.happy > 0.65 && !night, frost: night || per === 'evening', glow: night || per === 'evening',
+        rainbow: (per === 'morning' || per === 'day') && pet.happy > 0.5, sugar: per !== 'night' && pet.happy > 0.6 };
+      const opts = MANI.filter((k) => ok[k]);   // what it has been doing tips the odds
+      let x = Math.random() * opts.reduce((t, k) => t + 0.2 + pet.aff[k], 0), pick = null;
+      for (const k of opts) { x -= 0.2 + pet.aff[k]; if (x <= 0) { pick = k; break; } }
+      if (pick) manifest(pick); else b.maniNext = clock + 30;
+    }
+    // Their qualities.
+    const landed = b.wasAir && !b.air; b.wasAir = b.air;
+    // Off the ground only while flying (or, a little, when Angelic): anything else eases it straight back down onto the grass.
+    if (!(b.act && b.act.name === 'fly') && !b.carried) b.hover += (F.halo * (0.14 + 0.04 * Math.sin(clock * 1.7)) - b.hover) * ease1(6, dt);
+    if (F.halo > 0.5 && Math.random() < dt * 0.5) addFx(0, b.x, b.y + 1.15 * SZ, b.z, 1, 0.25, 0.12, 0.8, 1.3);
+    if (F.frost > 0.5 && landed) { for (let i = 0; i < 7; i++) addFx2({ kind: 6, v: 1, x: b.x + rnd(-0.25, 0.25), y: CFG.plazaTop + 0.05, z: b.z + rnd(-0.25, 0.25), vx: rnd(-0.8, 0.8), vy: rnd(0.4, 1.0), vz: rnd(-0.8, 0.8), g: 3, size: 0.12, dur: 0.8 });
+      addFx(1, b.x, CFG.plazaTop + 0.15, b.z, 5, 0.35, 0.06, 0.25, 0.7); }
+    if (F.glow > 0.5 && Math.random() < dt * 2) addFx(1, b.x + rnd(-0.4, 0.4), b.y + rnd(0.2, 1.0) * SZ, b.z + rnd(-0.4, 0.4), 1, 0.05, 0.06, 0.2, 1.0);
+    if (F.sugar > 0.5 && landed) addFx(1, b.x, CFG.plazaTop + 0.2, b.z, 4, 0.3, 0.07, 0.4, 0.5);
+    if (F.rainbow > 0.5 && landed && onPlaza(b.x, b.z, 0.4)) {   // a flower where it lands (beside it, so it does not stand in it)
+      const an = rnd(0, 6.28), d = D_RAD * b.scale + 0.12, x = b.x + Math.cos(an) * d, z = b.z + Math.sin(an) * d;
+      if (dropObs().every((o) => Math.hypot(x - o.x, z - o.z) > o.r - D_RAD + 0.1)) {
+        flowers.push({ x, z, t0: clock, life: rnd(50, 80), yaw: rnd(0, 6.28), kind: Math.floor(Math.random() * 3) }); if (flowers.length > 18) flowers.shift();
+        addFx(1, x, CFG.plazaTop + 0.15, z, 3, 0.1, 0.06, 0.3, 0.5); }
+    }
+    for (let i = flowers.length - 1; i >= 0; i--) if (clock - flowers[i].t0 > flowers[i].life) flowers.splice(i, 1);
+  }
+  function maniParts(out) {
+    const F = b.form, top = headTop(), R = mouthFrame(), at = (lx, ly, lz) => [b.x + R[0] * lx + R[4] * ly + R[8] * lz, b.y + b.hover + R[1] * lx + R[5] * ly + R[9] * lz, b.z + R[2] * lx + R[6] * ly + R[10] * lz];
+    const H = top - b.y - b.hover;   // its height just now (squash and stretch included)
+    if (F.halo > 0.02) { const k = F.halo; out.push(['halo', M4.mul(M4.T(b.x, top + 0.2 + 0.03 * Math.sin(clock * 2.3), b.z), M4.mul(M4.RX(0.18 * Math.sin(clock * 0.9)), M4.S(k, k, k)))]); }
+    if (F.frost > 0.02) { const k = F.frost; out.push(['crown', M4.mul(M4.T(...at(0, H * 0.88, 0)), M4.mul(R, M4.S(1.4 * k * b.scale, 1.4 * k * b.scale, 1.4 * k * b.scale)))]); }
+    if (F.sugar > 0.02) {   // springy: they lag behind the body's squash and sway
+      const k = 1.7 * F.sugar * b.scale, sw = clamp(b.svy * 0.03, -0.5, 0.5);
+      for (const sd of [1, -1]) out.push(['antenna', M4.mul(M4.T(...at(0.1 * sd * b.scale, H * 0.86, 0.02)), M4.mul(R, M4.mul(M4.RZ(sd * (0.35 + sw) + 0.12 * Math.sin(clock * 6 + sd)), M4.mul(M4.RX(0.25 * Math.sin(clock * 4.3)), M4.S(sd * k, k, k)))))]);
+    }
+    if (F.rainbow > 0.02) { const k = F.rainbow, cy = Math.atan2(cam.pos[0] - b.x, cam.pos[2] - b.z); out.push(['rainbow', M4.mul(M4.T(b.x, top + 0.06, b.z), M4.mul(M4.RY(cy), M4.S(k * 1.2, k * 1.2, k * 1.2)))]); }
+    if (F.glow > 0.02) for (let i = 0; i < 7; i++) {
+      const a = clock * (0.6 + i * 0.13) + i * 1.3, r = 0.5 + 0.18 * Math.sin(clock * 0.7 + i), y = b.y + (0.3 + 0.5 * (0.5 + 0.5 * Math.sin(clock * 0.9 + i * 2))) * SZ, k = F.glow * (0.7 + 0.3 * Math.sin(clock * 7 + i * 3));
+      out.push(['firefly', M4.mul(M4.T(b.x + Math.cos(a) * r, y, b.z + Math.sin(a) * r), M4.S(k, k, k))]);
+    }
+    for (const f of flowers) { const age = clock - f.t0, k = clamp(age / 0.6, 0, 1) * clamp((f.life - age) / 3, 0, 1), sk = k * (1 + 0.15 * Math.sin(Math.min(age, 1.2) * 12) * Math.exp(-age * 3));
+      out.push(['flower' + f.kind, M4.mul(M4.T(f.x, CFG.plazaTop, f.z), M4.mul(M4.RY(f.yaw), M4.mul(M4.RZ(0.06 * Math.sin(clock * 1.5 + f.yaw)), M4.S(sk * 1.3, sk * 1.3, sk * 1.3))))]); }
+  }
   function formTick(dt) {
     const F = b.form;
     const devilT = F.devil > 0.5 ? (pet.happy < 0.4 ? 1 : 0) : (pet.happy < 0.25 ? 1 : 0);
@@ -2486,6 +2623,7 @@ async function main() {
     F.wings += (b.wingsT - F.wings) * ease1(b.wingsT ? 2.2 : 1.6, dt);
     if (F.devil > 0.5 && Math.random() < dt * 0.7) addFx(6, b.x + rnd(-0.2, 0.2), b.y + 1.2 * SZ, b.z, 1, 0.1, 0.16, 0.7, 1.4);   // steam
     if (F.wings > 0.3 && Math.random() < dt * 8) addFx(1, b.x, b.y + 0.6 * SZ, b.z, 1, 0.6, 0.09, 0.4, 1.0);
+    maniTick(dt); affTick(dt); beadTick(dt);
   }
   function bodyColours() {
     const st = STYLE.drop(), F = b.form, mix3 = (a, c, k) => a.map((v, i) => v + (c[i] - v) * k);
@@ -2493,12 +2631,17 @@ async function main() {
     col = mix3(col, [0.72, 0.86, 0.55], F.sick * 0.55); deep = mix3(deep, [0.38, 0.55, 0.22], F.sick * 0.55);
     col = mix3(col, [1.0, 0.42, 0.36], F.devil * 0.8); deep = mix3(deep, [0.68, 0.06, 0.1], F.devil * 0.85);
     col = mix3(col, st.wings, F.wings * 0.3);
+    col = mix3(col, [0.82, 0.95, 1.0], F.frost * 0.45); deep = mix3(deep, [0.45, 0.7, 0.95], F.frost * 0.35);   // icy
+    col = mix3(col, [1.0, 0.86, 0.5], F.glow * 0.72); deep = mix3(deep, [1.0, 0.66, 0.28], F.glow * 0.7);       // lantern-warm
+    col = mix3(col, [1.0, 0.97, 0.85], F.halo * 0.25);
+    const [ak, av] = affTop(); if (av > 0.3) col = mix3(col, AFF_TINT[ak], (av - 0.3) * 0.25);   // what it has grown into, a little
     return [col, deep];
   }
 
   // ---------------- new things the droplet does
   Object.assign(LIB, {
     fly: { start(a) { a.dur = rnd(6, 9); b.wingsT = 1; b.expr = 1; b.mouthT = 1; },
+      end() { b.wingsT = 0; b.leanZ = 0; },   // cut short: fold the wings, and it floats back down
       update(a) {
         const k = clamp((a.t - 0.6) / 1.2, 0, 1) * clamp((a.dur - a.t) / 1.2, 0, 1);
         b.hover = (0.85 + 0.12 * Math.sin(a.t * 2.2)) * k;
@@ -2577,8 +2720,9 @@ async function main() {
     if (F.devil > 0.6 && r < 0.4) return startAct('tantrum');
     if (F.sick > 0.5 && r < 0.4) return startAct('feelSick');
     if ((pet.energy < 0.25 || F.sleepy > 0.5) && r < 0.6) return startAct('nap');
-    if (pet.happy > 0.88 && clock > b.flyAt && r < 0.3) { b.flyAt = clock + rnd(70, 160); return startAct('fly'); }
+    if (pet.happy > 0.88 - 0.12 * pet.aff.wings && clock > b.flyAt && r < 0.3) { b.flyAt = clock + rnd(70, 160); return startAct('fly'); }
     if ((pet.hunger > 0.75 || pet.happy < 0.3) && r < 0.5) return startAct('mope');
+    if (b.mani === 'sugar' && r < 0.55) return startAct(Math.random() < 0.5 ? 'dance' : 'wander');   // too fizzy to sit still
     if (b.swim) { b.gotoTarget = viewSpot(1.2); return startAct('goto'); }   // somehow in the water: straight back onto the plaza
     const W = Object.entries(DAY_PLAN[per]).filter(([k]) => available(k) && (!TOY_ACTS.includes(k) || pet.energy > 0.2));
     let x = Math.random() * W.reduce((s, [, w]) => s + w, 0);
@@ -2648,7 +2792,7 @@ async function main() {
     }
     return best;
   }
-  const viewSpot = (m) => { let s; for (let k = 0; k < 20; k++) { s = spot(m); if (inView(...s, 0.75)) break; } return s; };
+  const viewSpot = (m) => { let s; for (let k = 0; k < 30; k++) { s = spot(m); if (inView(...s, 0.75) && !inChargeZone(s[0], s[1], 0.3)) break; } return s; };
   // Walk a list of waypoints in guard mode: go, stop, sweep the head across the dark, go on.
   function patrolStep(a, speed, pause, dt) {
     bot.armorT = 1; bot.eye.sxT = 1.2; bot.eye.syT = 0.6; bot.hoverT = 0.3;
@@ -2841,6 +2985,7 @@ async function main() {
         return k > 2.2; }
       return false; } };
   function botThink() {
+    if (b.mani && clock - b.maniAt < 5 && bot.battery > 0.3 && bot.lastManiCheer !== b.maniAt) { bot.lastManiCheer = b.maniAt; return botStart('cheer'); }
     if (battle.on) return botStart('battle');
     if (bot.battery < Math.max(0.3, 0.12 + Math.hypot(bot.x - STATION.x, bot.z - STATION.z) * 1.6 / (1.4 * 150))) return botStart('recharge');
     const per = period(), sleeping = asleep(), dn = b.act ? b.act.name : '';
@@ -2979,6 +3124,7 @@ async function main() {
     }
     if (battle.proj) { const p = battle.proj; out.push(['mint', M4.mul(M4.T(p.x, p.y, p.z), M4.mul(M4.RY(clock * 12), M4.mul(M4.RX(1.3), M4.S(0.22, 0.22, 0.22))))]); }
     const W = b.form.wings;
+    maniParts(out); beadParts(out);
     if (W > 0.02) {
       const fast = b.hover > 0.1, beat = Math.sin(clock * (fast ? 9 : 3.2));
       for (const sd of [1, -1]) out.push(['wing', M4.mul(model, M4.mul(M4.T(0.16 * sd, 0.56, -0.2),
@@ -3001,6 +3147,20 @@ async function main() {
     const o = [{ x: TREE.x, z: TREE.z, r: TREE.fence + 0.72 }, { x: STATION.x, z: STATION.z, r: STATION.r + D_RAD }, { x: TOYBOX.x, z: TOYBOX.z, r: TOYBOX.r + D_RAD }];
     if (snowman && snowman.stage > 0) o.push({ x: snowman.x, z: snowman.z, r: snowman.foot + D_RAD });
     if (tower.n > 0 && !(b.act && b.act.name === 'buildTower')) o.push({ x: tower.x, z: tower.z, r: 0.22 + D_RAD });
+    return o;
+  }
+  // While Sprig is charging, or about to go and charge, the droplet keeps out of the corner round its station.
+  const CHARGE_ZONE = 2.4;
+  function chargeZoneOn() {
+    if (!bot.on || bot.dead || battle.on || (b.act && ['tossBattery', 'snuggle'].includes(b.act.name))) return false;
+    return bot.act.name === 'recharge' || bot.battery < 0.35;
+  }
+  const inChargeZone = (x, z, m = 0) => chargeZoneOn() && Math.hypot(x - STATION.x, z - STATION.z) < CHARGE_ZONE + m;
+  // What the droplet plans its hops around: the obstacles, Sprig itself, and the charging corner when it is busy.
+  function dropNavObs() {
+    const o = dropObs();
+    if (bot.on && !bot.carried && !(b.act && ['snuggle', 'tossBattery', 'battle'].includes(b.act.name))) o.push({ x: bot.x, z: bot.z, r: TOUCH + 0.05 });
+    if (chargeZoneOn() && !inChargeZone(b.x, b.z)) o.push({ x: STATION.x, z: STATION.z, r: CHARGE_ZONE });
     return o;
   }
   function botObs() {
@@ -3285,9 +3445,14 @@ async function main() {
   // Where a held toy is: on the droplet's head (or the wand at its mouth), or in Sprig's hands.
   function heldPos(t) {
     if (t.holder === 'bot') return handsPos();
-    if (t.pose === 'mouth') { const Y = b.yaw + b.spin; return [b.x + Math.sin(Y) * (D_RAD * b.scale + 0.06), b.y + SZ * MODEL.height * 0.42 * b.scale, b.z + Math.cos(Y) * (D_RAD * b.scale + 0.06)]; }
+    if (t.pose === 'mouth') {   // held at its lips, in the body's own frame, so it leans and squashes with it
+      const syR = 1 + (b.sy - 1) * (1 - 0.45 * b.freeze), sx = 1 / Math.sqrt(Math.max(syR, 0.3)), R = mouthFrame();
+      const lx = 0, ly = SZ * MODEL.height * 0.42 * syR * b.scale, lz = D_RAD * sx * b.scale + 0.1;   // the ring, just in front of its mouth
+      return [b.x + R[0] * lx + R[4] * ly + R[8] * lz, b.y + b.hover + R[1] * lx + R[5] * ly + R[9] * lz, b.z + R[2] * lx + R[6] * ly + R[10] * lz];
+    }
     return [b.x, headTop() + upright[t.kind], b.z];
   }
+  const mouthFrame = () => M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS), M4.RX(b.lxS)));
   function dropToy(t) {
     if (t.state !== 'held') return;
     const p = heldPos(t);
@@ -3581,7 +3746,7 @@ async function main() {
           if (k < 0.75) { b.syT = 1.12; b.expr = 0; b.mouthT = 0.15; }
           else { b.syT = 0.92; b.mouthT = 0.7; b.expr = 1;
             if (Math.random() < dt * 10) { const Y = b.yaw + b.spin, fx = Math.sin(Y), fz = Math.cos(Y), p = heldPos(t);
-              addFx2({ kind: 9, x: p[0] + fx * 0.22, y: p[1] + 0.12, z: p[2] + fz * 0.22, vx: fx * rnd(0.5, 1.0) + rnd(-0.25, 0.25) + 0.12, vy: rnd(0.25, 0.5), vz: fz * rnd(0.5, 1.0) + rnd(-0.25, 0.25), g: 0.16, size: rnd(0.07, 0.13), dur: rnd(4.5, 6.5) }); } }
+              addFx2({ kind: 9, x: p[0] + fx * 0.06, y: p[1], z: p[2] + fz * 0.06, vx: fx * rnd(0.5, 1.0) + rnd(-0.25, 0.25) + 0.12, vy: rnd(0.25, 0.5), vz: fz * rnd(0.5, 1.0) + rnd(-0.25, 0.25), g: 0.16, size: rnd(0.07, 0.13), dur: rnd(4.5, 6.5) }); } }
           if (a.t - a.t1 > 1.7 * 4) { a.phase = 2; a.t1 = a.t; b.syT = 1; dropToy(t); }
           return false;
         }
@@ -3935,7 +4100,7 @@ async function main() {
       if (t.state === 'held') {
         const p = heldPos(t);
         if (t.holder === 'bot') M = M4.mul(M4.T(...p), M4.RY(bot.yaw + bot.spin));
-        else if (t.pose === 'mouth') M = M4.mul(M4.T(...p), M4.mul(M4.RY(b.yaw + b.spin), M4.RX(1.15)));
+        else if (t.pose === 'mouth') M = M4.mul(M4.T(...p), M4.mul(mouthFrame(), M4.mul(M4.RZ(Math.PI / 2 + 0.25 * Math.sin(clock * 1.3)), M4.T(0, -0.165, 0))));   // held sideways, ring centred on its lips
         else M = M4.mul(M4.T(...p), M4.mul(M4.RY(b.yaw + b.spin), M4.mul(M4.RZ(b.lzS * 0.8), M4.RX(b.lxS * 0.8))));
       } else if (t.state === 'stacked') {
         const k = clamp((clock - t.st0) / 0.25, 0, 1), y = t.fromY + (t.y - t.fromY) * (1 - (1 - k) * (1 - k)), wob = 0.07 * Math.sin((clock - t.st0) * 13) * Math.exp(-(clock - t.st0) * 3);
@@ -4167,7 +4332,7 @@ async function main() {
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest };   // for trying animations
 
   // ---------------- frame
   const su = new Float32Array(148);
@@ -4234,7 +4399,7 @@ async function main() {
     { const T = tod.cur;
       su.set([...T.zen, T.cloud], 100); su.set([...T.hor, T.fog], 104); su.set([...T.sunCol, T.light], 108);
       su.set([...T.deep, T.scary], 112); su.set([...T.scatter, tod.flash], 116); su.set([tod.boltAz, tod.boltSeed, tod.bolt, T.dream], 120);
-      su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, 0], 132); }
+      su.set([...sky.sun, sky.sunUp], 124); su.set([...sky.moon, sky.phase], 128); su.set([sky.moonUp, sky.sunGlow, sky.moonGlow, b.form.glow], 132); }
     su.set([bot.x, bot.y, bot.z, !bot.on ? 0 : bot.armor > 0.5 && !bot.dead ? 10 + wrapA(bot.yaw + bot.spin + bot.headYaw) : 2], 136);
     su.set(twinU(), 140);
     su.set([drone.x, drone.y, drone.z, drone.on && b.present ? 1 : 0], 144);
@@ -4276,7 +4441,7 @@ async function main() {
         foodInst.set([f.x, f.y, f.z, 0.24 * k, f.spin, 1, 0, 0], m++ * 8); }
       if (m) { device.queue.writeBuffer(foodIB, 0, foodInst, 0, m * 8); sp.setPipeline(petPipe); sp.setVertexBuffer(0, foodV); sp.setVertexBuffer(1, foodIB); sp.draw(foodM.length / 11, m); }
       // The helper, a carried or fired peppermint, and the droplet's horns: one matrix each.
-      const parts = partsThisFrame(model).slice(0, 64);
+      const parts = partsThisFrame(model).slice(0, 96);
       if (parts.length) {
         parts.forEach(([, M], k) => partInst.set(M, k * 16));
         device.queue.writeBuffer(partIB, 0, partInst, 0, parts.length * 16);
