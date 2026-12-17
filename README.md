@@ -51,7 +51,7 @@ Everything lives under the **droplet in the menu bar**:
 | **Use Still DropNSprig Picture** | Sets an ordinary desktop picture of the plaza that follows the time of day, and turns the live one off. |
 | **Choose Another Wallpaper…** | Turns the live one off and opens Wallpaper settings so you can pick anything else. |
 | **Feed, Pet, Clean Up, Battle!** | Look after the droplet. Click the bare desktop to send it somewhere. |
-| **Droplet Style, Helper Style** | Recolour the droplet and Sprig. |
+| **Droplet Style, Helper Style** | Recolour Drop and Sprig. Every new install starts them in random colours. |
 | **Open at Login** | Start with your Mac, or not. |
 | **Uninstall DropNSprig…** | Removes it completely. |
 | **Quit DropNSprig** | Stops it until you open it again. |

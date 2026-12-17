@@ -25,6 +25,13 @@ const SNOW_PATCHES = (() => { const r = mulberry32(31), out = [];
 const STYLE = { d: 'ocean', h: 'elf',
   drop() { const S = window.STYLES && window.STYLES.droplet; return (S && (S[this.d] || S.ocean)) || { color: [0.5, 0.78, 0.98], deep: [0.18, 0.47, 0.84], wings: [1, 0.93, 0.62] }; },
   helper() { const S = window.STYLES && window.STYLES.helper; return (S && (S[this.h] || S.elf)) || { body: [0.22, 0.62, 0.3], trim: [0.86, 0.2, 0.22], metal: [0.8, 0.82, 0.84], visor: [0.06, 0.09, 0.1], eyes: [0.45, 1, 0.8], hat: [0.16, 0.5, 0.24], hatBand: [0.95, 0.94, 0.9], bulb: [1, 0.84, 0.3] }; } };
+// A new owner gets a droplet and a helper of random colours; a saved pet's own colours replace these
+// when it is restored. (Recordings keep the defaults.)
+if (window.STYLES && !location.search.includes('capture')) {
+  const pick = (o) => { const k = Object.keys(o || {}); return k.length ? k[Math.floor(Math.random() * k.length)] : null; };
+  STYLE.d = pick(window.STYLES.droplet) || STYLE.d;
+  STYLE.h = pick(window.STYLES.helper) || STYLE.h;
+}
 // Battle screen effects: one full-screen effect at a time (mode, start, length, strength, colour),
 // cinematic bars, camera shake and a zoom punch. The composite pass draws the full-screen part.
 //   modes: 1 colour flash, 2 tidal wave wipe, 3 frost, 4 electric flicker, 5 speed lines, 6 pink charm, 7 battle-start wipe
@@ -4677,7 +4684,7 @@ async function main() {
     if (bot.on && Math.random() < 0.6) { startAct('hide'); bot.eye.syT = 1.3; }
     else setTimeout(() => startAct('surprised'), 120);
   };
-  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, TWS, split, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest };   // for trying animations
+  window.droplet = { do: (n) => LIB[n] && startAct(n), list: Object.keys(LIB), pet, bot, battle, b, botDo: (n) => BOT[n] && botStart(n), poop: () => startAct('poop'), toys, tw, TWS, split, drone, tower, pass, world: () => ({ snowman, TOYBOX }), rescue: startRescue, manifest, style: STYLE };   // for trying animations
 
   // ---------------- frame
   const su = new Float32Array(164);
