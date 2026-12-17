@@ -147,6 +147,16 @@ head; flowers spring up where it lands). Garden-pet style, it becomes what it do
 toward Frosty, stargazing toward Glowing, pats and snuggles toward Angelic, ball games and treats
 toward Sugar rush, bubbles, dancing and wandering toward Rainbow, and joy toward its wings. These
 affinities are saved, tip the odds of which form appears, and the strongest gently tints its body.
+For balance there are darker and stranger forms too: **Impish** (plum, with little horns and an
+arrow tail; it plays pranks, knocking the block tower down or sneaking up on Sprig and the other
+drops to say boo), **Prickly** (thorns all over when it is hungry; nobody can cuddle it and the
+others keep their distance), **Stormy** (slate grey under its own rain cloud, which now and then
+throws a little lightning bolt that makes nearby toys jump), **Ghostly** (at night: pale, floating,
+its hem fluttering, and it says boo too), **Cubey** (a rounded jelly cube that lands with a thud) and
+**Starry** (five golden points; it shines at night and trails sparkles when it hops). Unhappiness,
+hunger and neglect make the dark ones likelier, and tantrums, moping, battles, hiding, tower building
+and stargazing build toward them as affinities. Split-off drops take on forms of their own, sometimes
+their parent's, and change now and then.
 A little bead of water floats over its head on a spring, and turns into a heart, a "!", a "?" or a
 swirl with its feelings.
 
